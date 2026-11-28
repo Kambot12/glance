@@ -2,10 +2,32 @@
 
 Hotkey → screen capture → vision model → streaming local web view, with an
 always-on-top panel that stays out of its own captures.
-Built and verified on **macOS 27.2 (arm64), Python 3.13**.
+Runs on **macOS** (built on macOS 27.2, arm64) and **Windows 10 2004+ / 11**
+(verified on Windows 11 23H2, x64), Python 3.13.
 
-**Installing?** See [INSTALL.md](INSTALL.md) — app bundle, login agents,
-permissions, and the Windows plan.
+## Install
+
+One repo, one config file, one installer per platform. The installer picks
+the vision model this machine can actually run (`scripts/pick_model.py`) and
+downloads it.
+
+**Windows**
+
+```powershell
+git clone https://github.com/Kambot12/glance; cd glance
+.\install.cmd          # uv, Python, deps, Ollama, the right model, readiness check
+.\glance.cmd           # start it - hotkeys are Ctrl+Alt+1..4
+```
+
+**macOS**
+
+```bash
+git clone https://github.com/Kambot12/glance && cd glance
+./install.sh           # add --app to build glance.app and start it at login
+.venv/bin/python main.py --hud --processor openai   # hotkeys are ⌘⇧1..4
+```
+
+Details, permissions, autostart and troubleshooting: [INSTALL.md](INSTALL.md).
 
 **Extending it, or debugging something strange?** See [NOTES.md](NOTES.md) —
 every failure that cost real time, with the symptom that was visible, what was
@@ -16,11 +38,16 @@ thing and were another.
 
 glance is 60 MB resident; the model is the requirement. Measured on an M1 Pro
 with `qwen3-vl:8b`: **6.2 GB on disk, 6.1 GB peak RAM, ~60 s** per capture.
-8 GB machines want a 3B model instead. It must be a **vision** model —
-`llama3.1` and `deepseek-r1` cannot see images. Full table, including the
-cloud alternative, in [INSTALL.md](INSTALL.md#what-it-needs).
+Smaller machines want a smaller model — `python scripts/pick_model.py` reads
+RAM, GPU and cores and says which (2b / 4b / 8b / 30b). It must be a
+**vision** model — `llama3.1`, `llama3.2` and `deepseek-r1` cannot see
+images. Full table, including the cloud alternative, in
+[INSTALL.md](INSTALL.md#what-it-needs).
 
-## Quick start
+## Quick start (by hand, for development)
+
+Paths below are macOS; on Windows use `.venv\Scripts\python` and
+`copy` instead of `cp`.
 
 ```bash
 uv sync                                  # creates .venv, installs pinned deps
@@ -115,8 +142,14 @@ including the ones that are only reachable once an earlier bug is fixed.
   with instructions, never a crash or a black frame.
 - **Linux** — a Wayland session is detected at startup and exits with a clear
   message (mss and pynput need X11).
-- **Windows** — `dxcam` and `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`
-  are stubs behind a platform guard; untested here by design.
+- **Windows** — no permissions to grant. Capture is mss; the panel excludes
+  itself with `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`, which is
+  system-wide (it also disappears from screen shares). The denylist reads
+  windows with `EnumWindows`, matching the `.exe` name. Mac-style hotkeys in
+  the config are read as Ctrl+Alt, because Win+Shift+<n> belongs to the shell.
+  And never `os.kill(pid, 0)` here: on Windows that is TerminateProcess, so
+  liveness goes through `OpenProcess` and the second-launch poke is a named
+  event instead of SIGUSR1. See [NOTES.md](NOTES.md#windows).
 - **Floating over fullscreen is an *application* property, not a window one.**
   The panel was invisible over another app's fullscreen Space, which looked
   like a window-level problem and was not: at `NSStatusWindowLevel` (25), 101
@@ -169,9 +202,11 @@ including the ones that are only reachable once an earlier bug is fixed.
       locally built app is never quarantined), `scripts/launch_agent.py`
       installs a login agent, and the permission text adapts to how the
       process was launched. See [INSTALL.md](INSTALL.md).
-- [~] **Step 5** — Windows: `platform_win.py` written against the documented
-      Win32 API but **not yet run on Windows**. `--lan` hardening and the QR
-      on a phone still to do.
+- [x] **Step 5** — Windows, run on Windows 11 23H2: the test suite, real mss
+      capture through the privacy guard over a live WebSocket
+      (`verify_pipeline.py --source screen`), hotkey registration,
+      `install.cmd`, and the model picker. `--lan` hardening and the QR on a
+      phone still to do.
 
 ### Two bugs the end-to-end runs caught
 
