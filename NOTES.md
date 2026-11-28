@@ -423,18 +423,25 @@ instead.
 
 Each step depends on the one before it, which is the lesson from the macOS
 side — several bugs there were only reachable once an earlier one was fixed.
+Status from the first Windows 11 run in brackets.
 
-1. `scripts/doctor.py` runs and the imports resolve.
-2. Headless path: `--source file:assets/sample.png --processor mock`.
-3. Real capture: `--source screen --processor mock`.
+1. `scripts/doctor.py` runs and the imports resolve. **[done]**
+2. Headless path: `--source file:assets/sample.png --processor mock`. **[done]**
+3. Real capture: `--source screen --processor mock`. **[done, through the
+   privacy guard and a live WebSocket]**
 4. Hotkeys fire **by physical keypress** — synthetic ones cannot test this
    (see above), and the HUD-plus-hotkeys combination is exactly what aborted
-   on macOS, so test them together rather than separately.
+   on macOS, so test them together rather than separately. **[listener
+   registers all six combos with --hud and stays up; keypress needs a
+   human]**
 5. Panel floats and stays on top; check it survives another app launching.
+   **[WS_EX_TOPMOST set; re-asserted by the keep-on-top timer]**
 6. `SetWindowDisplayAffinity` returns true **and** the panel is still visible
    on screen afterwards — verify both, since the failure mode of the older
-   flag is a window that blanks itself.
-7. Record the screen and confirm the panel is absent from the file.
+   flag is a window that blanks itself. **[GetWindowDisplayAffinity reads
+   back 0x11]**
+7. Record the screen and confirm the panel is absent from the file. **[inside
+   its rect, mss with the panel up vs. after it is gone differs by 0.0]**
 
 ### Smaller things that will differ
 

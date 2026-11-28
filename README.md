@@ -204,10 +204,13 @@ including the ones that are only reachable once an earlier bug is fixed.
       process was launched. See [INSTALL.md](INSTALL.md).
 - [x] **Step 5** — Windows, run on Windows 11 23H2: the test suite, real mss
       capture through the privacy guard over a live WebSocket
-      (`verify_pipeline.py --source screen`), hotkey registration and the
-      model picker. Still to verify on Windows: the `--hud` panel, a real
-      model answer, and `install.cmd` end to end. `--lan` hardening and the
-      QR on a phone still to do.
+      (`verify_pipeline.py --source screen`), hotkey registration, the model
+      picker, and the `--hud` panel: the OS reports it topmost with display
+      affinity `0x11`, and inside its rect a capture with the panel up and
+      one after it is gone differ by 0.0. A second launch hands over to the
+      first through the reveal event. Still to verify on Windows: a hotkey
+      by physical keypress, a real model answer, and `install.cmd` end to
+      end. `--lan` hardening and the QR on a phone still to do.
 
 ### Two bugs the end-to-end runs caught
 

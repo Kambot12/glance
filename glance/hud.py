@@ -236,6 +236,9 @@ class Hud(QWidget):
         self._want_visible = True
         self._drag_from: QPoint | None = None
         self.window_id: int | None = None
+        # Windows only: the HWND that topmost and capture exclusion were last
+        # applied to.
+        self._hwnd: int | None = None
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -355,7 +358,18 @@ class Hud(QWidget):
         without activating the application, so the panel never steals focus
         from what the user is typing into.
         """
-        if not IS_MAC or not self._want_visible:
+        if not self._want_visible:
+            return
+        if not IS_MAC:
+            # Windows: another topmost window (a new app, the taskbar after
+            # Explorer restarts) can still be ordered above the panel.
+            # SetWindowPos with SWP_NOACTIVATE puts it back without taking
+            # focus from what the user is typing into.
+            hwnd = self._hwnd
+            if hwnd and self.isVisible():
+                from glance.platform_win import set_topmost  # noqa: PLC0415
+
+                set_topmost(hwnd)
             return
         nswindow = getattr(self, "_nswindow", None)
         if nswindow is None:
@@ -534,6 +548,9 @@ class Hud(QWidget):
         self._reassert_on_top()
         # Re-apply: a hidden window can be torn down and rebuilt by the window
         # server, which invalidates the id the capture source excludes.
+        if not IS_MAC:
+            self._apply_windows_behaviour()
+            return
         new_id = apply_native_window_behaviour(self)
         if new_id and new_id != self.window_id:
             log.info("hud window id changed %s -> %s", self.window_id, new_id)
@@ -601,25 +618,40 @@ class Hud(QWidget):
                 log.info("hud window id %d (excluded from captures)", self.window_id)
             return self.window_id
 
-        # Windows: the window excludes itself, so there is no id to hand the
-        # capture source - and the exclusion is system-wide, not glance-only.
+        self._apply_windows_behaviour()
+        return None
+
+    def _apply_windows_behaviour(self) -> None:
+        """Topmost + excluded from capture, re-applied if the HWND changes.
+
+        Windows: the window excludes itself, so there is no id to hand the
+        capture source - and the exclusion is system-wide, not glance-only.
+        Display affinity belongs to the HWND, so if Qt ever recreates the
+        native window the new one would quietly show up in every capture;
+        hence the check against the handle it was last applied to.
+        """
         from glance.platform_win import (  # noqa: PLC0415
             IS_WINDOWS,
             exclude_from_capture,
             set_topmost,
         )
 
-        if IS_WINDOWS:
-            hwnd = int(self.winId())
-            set_topmost(hwnd)
-            if exclude_from_capture(hwnd):
-                log.info(
-                    "panel excluded from screen capture system-wide "
-                    "(Windows has no per-capture exclusion)"
-                )
-            else:
-                log.warning("panel will appear in captures")
-        return None
+        if not IS_WINDOWS:
+            return
+        hwnd = int(self.winId())
+        if not hwnd or hwnd == self._hwnd:
+            return
+        if self._hwnd is not None:
+            log.info("hud window handle changed %s -> %s", self._hwnd, hwnd)
+        self._hwnd = hwnd
+        set_topmost(hwnd)
+        if exclude_from_capture(hwnd):
+            log.info(
+                "panel excluded from screen capture system-wide "
+                "(Windows has no per-capture exclusion)"
+            )
+        else:
+            log.warning("panel will appear in captures")
 
 
 def _tray_icon() -> QIcon:
