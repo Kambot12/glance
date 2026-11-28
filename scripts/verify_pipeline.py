@@ -50,7 +50,9 @@ async def main() -> int:
     recv_timeout = args.timeout
 
     cmd = [
-        str(ROOT / ".venv/bin/python"), "-u", "main.py",
+        # The interpreter running this script: .venv/bin/python on macOS,
+        # .venv\Scripts\python.exe on Windows.
+        sys.executable, "-u", "main.py",
         "--source", args.source,
         "--processor", args.processor,
         "--no-hotkeys",

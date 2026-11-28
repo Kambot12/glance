@@ -8,12 +8,23 @@ Two corrections to the naive design, both forced by measured macOS behaviour:
 2. A window title is only readable with Screen Recording permission, while the
    owning process name always is. An unreadable title is therefore 'unknown',
    not 'safe', and with fail_closed_on_unknown_title we skip the capture.
+
+On Windows the same checks run against EnumWindows, where titles are always
+readable. Before that existed the lister returned [] on Windows, so the
+denylist silently allowed everything.
 """
 from __future__ import annotations
 
+from glance import platform_mac, platform_win
 from glance.config import PrivacyConfig
 from glance.models import Allow, Block, Region, Verdict
-from glance.platform_mac import WindowInfo, list_windows
+from glance.platform_mac import WindowInfo
+
+
+def list_windows() -> list[WindowInfo]:
+    if platform_win.IS_WINDOWS:
+        return platform_win.list_windows()
+    return platform_mac.list_windows()
 
 
 def _overlaps(win: tuple[int, int, int, int], region: Region | None) -> bool:

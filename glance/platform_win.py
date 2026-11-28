@@ -1,8 +1,12 @@
 """Windows specifics for the HUD and capture.
 
-STATUS: written against the documented Win32 API, NOT yet run on Windows.
-Everything here is behind a platform guard so it cannot affect macOS, and the
-HUD degrades to "visible in its own captures" if any call fails.
+Run on Windows 11 23H2 (build 22631). Everything here is behind a platform
+guard so it cannot affect macOS, and the HUD degrades to "visible in its own
+captures" if any call fails.
+
+Every Win32 call goes through private WinDLL instances, never the shared
+ctypes.windll: setting argtypes on ctypes.windll.user32 would change them for
+pynput and mss as well, which use that same object.
 
 The asymmetry that shapes this module
 -------------------------------------
@@ -28,8 +32,11 @@ window out rather than removing it, so we check and report.
 """
 from __future__ import annotations
 
+import functools
 import logging
+import os
 import platform
+from pathlib import Path
 
 log = logging.getLogger("glance.platform_win")
 
@@ -46,10 +53,218 @@ SWP_NOSIZE = 0x0001
 SWP_NOACTIVATE = 0x0010
 
 
+#: OpenProcess access right that works on other users' and elevated processes.
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+STILL_ACTIVE = 259
+#: DwmGetWindowAttribute: nonzero for windows that are "visible" but not
+#: shown - suspended UWP apps, windows on another virtual desktop.
+DWMWA_CLOAKED = 14
+
+
+@functools.cache
 def _user32():
     import ctypes  # noqa: PLC0415
+    from ctypes import wintypes as w  # noqa: PLC0415
 
-    return ctypes.windll.user32
+    u = ctypes.WinDLL("user32", use_last_error=True)
+    u.SetWindowDisplayAffinity.argtypes = [w.HWND, w.DWORD]
+    u.SetWindowDisplayAffinity.restype = w.BOOL
+    u.SetWindowPos.argtypes = [w.HWND, w.HWND, ctypes.c_int, ctypes.c_int,
+                               ctypes.c_int, ctypes.c_int, w.UINT]
+    u.SetWindowPos.restype = w.BOOL
+    u.IsWindowVisible.argtypes = [w.HWND]
+    u.IsIconic.argtypes = [w.HWND]
+    u.GetWindowTextLengthW.argtypes = [w.HWND]
+    u.GetWindowTextW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
+    u.GetWindowRect.argtypes = [w.HWND, ctypes.POINTER(w.RECT)]
+    u.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.POINTER(w.DWORD)]
+    u.GetWindowThreadProcessId.restype = w.DWORD
+    u.EnumWindows.argtypes = [_ENUM_PROC(), w.LPARAM]
+    return u
+
+
+@functools.cache
+def _ENUM_PROC():
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes as w  # noqa: PLC0415
+
+    return ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+
+
+@functools.cache
+def _kernel32():
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes as w  # noqa: PLC0415
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    k.OpenProcess.restype = w.HANDLE
+    k.CloseHandle.argtypes = [w.HANDLE]
+    k.GetExitCodeProcess.argtypes = [w.HANDLE, ctypes.POINTER(w.DWORD)]
+    k.QueryFullProcessImageNameW.argtypes = [
+        w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD),
+    ]
+    k.CreateEventW.argtypes = [ctypes.c_void_p, w.BOOL, w.BOOL, w.LPCWSTR]
+    k.CreateEventW.restype = w.HANDLE
+    k.OpenEventW.argtypes = [w.DWORD, w.BOOL, w.LPCWSTR]
+    k.OpenEventW.restype = w.HANDLE
+    k.SetEvent.argtypes = [w.HANDLE]
+    k.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
+    k.WaitForSingleObject.restype = w.DWORD
+    return k
+
+
+def pid_alive(pid: int) -> bool:
+    """Whether `pid` is a running process.
+
+    Never use os.kill(pid, 0) for this on Windows. There is no signal 0
+    there: os.kill with anything other than CTRL_C_EVENT / CTRL_BREAK_EVENT
+    calls TerminateProcess, so the "is it alive?" probe kills the process.
+    """
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes as w  # noqa: PLC0415
+
+    k = _kernel32()
+    h = k.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return False
+    try:
+        code = w.DWORD()
+        if not k.GetExitCodeProcess(h, ctypes.byref(code)):
+            return False
+        return code.value == STILL_ACTIVE
+    finally:
+        k.CloseHandle(h)
+
+
+def process_image_path(pid: int) -> str | None:
+    """Full path of the executable running as `pid`, or None."""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes as w  # noqa: PLC0415
+
+    k = _kernel32()
+    h = k.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return None
+    try:
+        buf = ctypes.create_unicode_buffer(32768)
+        size = w.DWORD(len(buf))
+        if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            return buf.value
+        return None
+    finally:
+        k.CloseHandle(h)
+
+
+def _cloaked(hwnd: int) -> bool:
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes as w  # noqa: PLC0415
+
+    try:
+        val = w.DWORD()
+        hr = ctypes.WinDLL("dwmapi").DwmGetWindowAttribute(
+            w.HWND(hwnd), DWMWA_CLOAKED, ctypes.byref(val), ctypes.sizeof(val)
+        )
+        return hr == 0 and val.value != 0
+    except OSError:
+        return False
+
+
+def list_windows():
+    """On-screen top-level windows, in the same shape as platform_mac's.
+
+    `owner` is the executable's stem ("1Password", "KeePassXC", "chrome"), so
+    one denylist matches on both platforms. Unlike macOS a title is always
+    readable on Windows - no permission gates it - so `title` is never None
+    here and fail_closed_on_unknown_title never has to fire.
+
+    Minimised and cloaked windows are left out: they are not in the frame.
+    """
+    if not IS_WINDOWS:
+        return []
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes as w  # noqa: PLC0415
+
+    from glance.platform_mac import WindowInfo  # noqa: PLC0415
+
+    u = _user32()
+    exe_stem: dict[int, str | None] = {}
+    out = []
+
+    def visit(hwnd, _lparam):
+        # An exception escaping a WINFUNCTYPE callback is printed and
+        # swallowed by ctypes, so catch here and keep enumerating.
+        try:
+            if not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd) or _cloaked(hwnd):
+                return True
+            rect = w.RECT()
+            if not u.GetWindowRect(hwnd, ctypes.byref(rect)):
+                return True
+            width, height = rect.right - rect.left, rect.bottom - rect.top
+            if width <= 0 or height <= 0:
+                return True
+            n = u.GetWindowTextLengthW(hwnd)
+            buf = ctypes.create_unicode_buffer(n + 1)
+            u.GetWindowTextW(hwnd, buf, n + 1)
+            pid = w.DWORD()
+            u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value not in exe_stem:
+                path = process_image_path(pid.value)
+                exe_stem[pid.value] = Path(path).stem if path else None
+            out.append(WindowInfo(
+                owner=exe_stem[pid.value],
+                title=buf.value,
+                bounds=(rect.left, rect.top, width, height),
+                window_id=int(hwnd or 0),
+            ))
+        except Exception as e:  # noqa: BLE001
+            log.debug("skipping a window: %s: %s", type(e).__name__, e)
+        return True
+
+    u.EnumWindows(_ENUM_PROC()(visit), 0)
+    return out
+
+
+#: Auto-reset event a second launch sets to ask the running glance to show
+#: its panel - the Windows stand-in for SIGUSR1, which Windows does not have.
+#: "Local\" scopes it to this login session, so another user's glance is
+#: never poked.
+REVEAL_EVENT = "Local\\glance-reveal"
+EVENT_MODIFY_STATE = 0x0002
+WAIT_OBJECT_0 = 0
+
+
+def create_reveal_event() -> int | None:
+    """Create the event the running instance polls. Keep the handle alive."""
+    if not IS_WINDOWS:
+        return None
+    h = _kernel32().CreateEventW(None, False, False, REVEAL_EVENT)
+    return int(h) if h else None
+
+
+def reveal_requested(handle: int | None) -> bool:
+    """Non-blocking; True once per request_reveal() from another launch."""
+    if not handle:
+        return False
+    return _kernel32().WaitForSingleObject(handle, 0) == WAIT_OBJECT_0
+
+
+def request_reveal() -> bool:
+    """Ask the running instance to show its panel. False if none listens."""
+    k = _kernel32()
+    h = k.OpenEventW(EVENT_MODIFY_STATE, False, REVEAL_EVENT)
+    if not h:
+        return False
+    try:
+        return bool(k.SetEvent(h))
+    finally:
+        k.CloseHandle(h)
+
+
+def runtime_dir() -> Path:
+    """%LOCALAPPDATA%\\glance: per-user and not roamed between machines."""
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(base) / "glance"
 
 
 def supports_exclude_from_capture() -> bool:
