@@ -93,6 +93,29 @@ def prime_keycode_context() -> bool:
         return False
 
 
+def altgr_as_alt(base, Key):
+    """GlobalHotKeys that treats the right-hand Alt as <alt>.
+
+    On Windows the right Alt key is AltGr, and pynput reports it as
+    Key.alt_gr - which its canonical() leaves alone rather than folding into
+    Key.alt the way it folds alt_l and alt_r. So Ctrl+Alt+1 typed with the
+    right-hand keys never matched '<ctrl>+<alt>+1'. Measured on Windows 11:
+    left Ctrl + left Alt + 1 fired every time; right Ctrl + right Alt + 1,
+    and left Ctrl + right Alt + 1, never did.
+
+    (Windows also synthesises a left-Ctrl press with AltGr, so AltGr+1 on
+    its own fires a Ctrl+Alt hotkey too. That is how Windows defines AltGr.)
+    """
+
+    class _GlobalHotKeys(base):
+        def canonical(self, key):
+            if key == Key.alt_gr:
+                return Key.alt
+            return super().canonical(key)
+
+    return _GlobalHotKeys
+
+
 class HotkeyListener:
     def __init__(self, cfg: AppConfig, submit) -> None:
         self.cfg = cfg
@@ -112,8 +135,11 @@ class HotkeyListener:
         }
         mapping[self.cfg.pause_hotkey] = self._make(Event(kind="pause"))
         mapping[self.cfg.hud.toggle_hotkey] = self._make(Event(kind="panel"))
+        listener_cls = keyboard.GlobalHotKeys
+        if platform.system() == "Windows" and isinstance(listener_cls, type):
+            listener_cls = altgr_as_alt(listener_cls, keyboard.Key)
         try:
-            self._listener = keyboard.GlobalHotKeys(mapping)
+            self._listener = listener_cls(mapping)
             self._listener.start()
         except Exception as e:
             log.error("%s (%s: %s)", ACCESSIBILITY_HELP, type(e).__name__, e)

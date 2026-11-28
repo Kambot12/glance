@@ -5,6 +5,7 @@ pynput builds its event tap inside the listener thread, so a failure there
 thread while GlobalHotKeys.start() returns normally. start() used to report
 success for an already dead listener, leaving the app claiming hotkeys worked.
 """
+import sys
 import threading
 
 import pytest
@@ -180,3 +181,38 @@ def test_priming_never_raises_even_if_pynput_changes(monkeypatch):
         lambda: (_ for _ in ()).throw(AttributeError("moved")),
     )
     assert hk.prime_keycode_context() is False
+
+
+# ------------------------------------------------------- Windows AltGr ---
+@pytest.mark.skipif(sys.platform != "win32", reason="AltGr handling is Windows-only")
+@pytest.mark.parametrize(
+    "keys",
+    [
+        ("ctrl_l", "alt_l"),
+        ("ctrl_r", "alt_gr"),   # both right-hand keys: never fired before
+        ("ctrl_l", "alt_gr"),
+    ],
+)
+def test_right_alt_counts_as_alt_on_windows(keys):
+    """The key events here are the ones a real keyboard produced on Windows 11."""
+    from pynput import keyboard
+
+    fired = []
+    cls = hk.altgr_as_alt(keyboard.GlobalHotKeys, keyboard.Key)
+    listener = cls({"<ctrl>+<alt>+1": lambda: fired.append(True)})  # never started
+    for name in keys:
+        listener._on_press(getattr(keyboard.Key, name), False)
+    listener._on_press(keyboard.KeyCode(vk=49, _scan=2), False)
+    assert fired == [True]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="AltGr handling is Windows-only")
+def test_injected_keys_still_never_fire():
+    from pynput import keyboard
+
+    fired = []
+    cls = hk.altgr_as_alt(keyboard.GlobalHotKeys, keyboard.Key)
+    listener = cls({"<ctrl>+<alt>+1": lambda: fired.append(True)})
+    for key in (keyboard.Key.ctrl_l, keyboard.Key.alt_gr, keyboard.KeyCode(vk=49, _scan=2)):
+        listener._on_press(key, True)
+    assert fired == []
