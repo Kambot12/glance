@@ -1,4 +1,10 @@
-# Windows scripts need CRLF; shell scripts must stay LF.
+# The repo stores LF everywhere, whatever the contributor's platform:
+# a Windows checkout with core.autocrlf would otherwise commit CRLF and turn
+# every touched file into a whole-file diff on macOS.
+* text=auto eol=lf
+
+# Windows scripts need CRLF to run reliably under cmd.exe and PowerShell 5.1.
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
-*.sh  text eol=lf
+
+*.png binary
