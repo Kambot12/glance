@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Literal
 
@@ -19,6 +20,31 @@ from glance.models import Region
 ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 # pynput GlobalHotKeys syntax: "<cmd>+<shift>+1"
 HOTKEY_RE = re.compile(r"^(<[a-z_]+>|[^<>+\s])(\+(<[a-z_]+>|[^<>+\s]))*$")
+
+IS_WINDOWS = sys.platform == "win32"
+
+
+def native_hotkey(v: str) -> str:
+    """Hotkeys are written Mac-style; on Windows they mean Ctrl+Alt.
+
+    pynput's <cmd> is the Windows key on Windows, and the shell reserves
+    Win+Shift+<n> (launch the nth taskbar app) and Win+. (emoji panel), so a
+    config written on a Mac would bind keys Windows never delivers. One
+    config.example.yaml therefore serves both: <cmd>+<shift> becomes
+    <ctrl>+<alt>, and a lone <cmd> becomes <ctrl>. Hotkeys that do not use
+    <cmd> are left exactly as written.
+    """
+    if not IS_WINDOWS or "<cmd>" not in v:
+        return v
+    return v.replace("<cmd>+<shift>", "<ctrl>+<alt>").replace("<cmd>", "<ctrl>")
+
+
+def _check_hotkey(v: str) -> str:
+    if not HOTKEY_RE.match(v):
+        raise ValueError(
+            f"{v!r} is not a pynput hotkey; expected e.g. '<cmd>+<shift>+1'"
+        )
+    return native_hotkey(v)
 
 
 class Strict(BaseModel):
@@ -38,11 +64,7 @@ class ModeConfig(Strict):
     @field_validator("hotkey")
     @classmethod
     def _hotkey_shape(cls, v: str) -> str:
-        if not HOTKEY_RE.match(v):
-            raise ValueError(
-                f"{v!r} is not a pynput hotkey; expected e.g. '<cmd>+<shift>+1'"
-            )
-        return v
+        return _check_hotkey(v)
 
 
 class ProviderConfig(Strict):
@@ -131,7 +153,7 @@ class HudConfig(Strict):
     # a panel you cannot read is not useful.
     opacity_active: float = Field(default=0.97, ge=0.05, le=1.0)
     # Show/hide the panel without touching the mouse.
-    toggle_hotkey: str = "<cmd>+<shift>+."
+    toggle_hotkey: str = Field(default="<cmd>+<shift>+.", validate_default=True)
     # How long the panel stays readable after an answer finishes, in seconds.
     # Without this it drops straight back to the resting opacity the moment
     # the stream ends, so a finished answer is sitting there at 28% and reads
@@ -157,11 +179,7 @@ class HudConfig(Strict):
     @field_validator("toggle_hotkey")
     @classmethod
     def _hotkey_shape(cls, v: str) -> str:
-        if not HOTKEY_RE.match(v):
-            raise ValueError(
-                f"{v!r} is not a pynput hotkey; expected e.g. '<cmd>+<shift>+1'"
-            )
-        return v
+        return _check_hotkey(v)
 
     @model_validator(mode="after")
     def _ordered(self) -> "HudConfig":
@@ -186,8 +204,13 @@ class AppConfig(Strict):
     ocr: OcrConfig = Field(default_factory=OcrConfig)
     hud: HudConfig = Field(default_factory=HudConfig)
     history: HistoryConfig = Field(default_factory=HistoryConfig)
-    pause_hotkey: str = "<cmd>+<shift>+0"
+    pause_hotkey: str = Field(default="<cmd>+<shift>+0", validate_default=True)
     modes: list[ModeConfig]
+
+    @field_validator("pause_hotkey")
+    @classmethod
+    def _hotkey_shape(cls, v: str) -> str:
+        return _check_hotkey(v)
 
     @model_validator(mode="after")
     def _coherent(self) -> "AppConfig":
@@ -224,7 +247,8 @@ def load_config(path: str | Path) -> AppConfig:
             f"no config at {p}. Copy config.example.yaml to config.yaml to start."
         )
     try:
-        raw = yaml.safe_load(p.read_text()) or {}
+        # Explicit: Windows would otherwise decode with the ANSI codepage.
+        raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError as e:
         raise ConfigError(f"{p} is not valid YAML: {e}") from e
     if not isinstance(raw, dict):

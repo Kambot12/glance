@@ -644,7 +644,7 @@ def build_tray(hud: Hud, app) -> QSystemTrayIcon | None:
     the panel comes back after it is hidden, and how the app quits.
     """
     if not QSystemTrayIcon.isSystemTrayAvailable():
-        log.warning("no system tray available; quit with Ctrl-C or Activity Monitor")
+        log.warning("no system tray available; quit with Ctrl-C, Activity Monitor or Task Manager")
         return None
     tray = QSystemTrayIcon(_tray_icon(), app)
     tray.setToolTip("glance")
@@ -665,7 +665,12 @@ def build_tray(hud: Hud, app) -> QSystemTrayIcon | None:
 
 
 def _pretty(hotkey: str) -> str:
-    """'<cmd>+<shift>+1' -> '⌘⇧1'."""
+    """'<cmd>+<shift>+1' -> '⌘⇧1'; on Windows '<ctrl>+<alt>+1' -> 'Ctrl+Alt+1'."""
+    if not IS_MAC:
+        return "+".join(
+            k.strip("<>").capitalize() if k.startswith("<") else k.upper()
+            for k in hotkey.split("+")
+        )
     out = hotkey
     for frm, to in (
         ("<cmd>+", "⌘"), ("<shift>+", "⇧"), ("<ctrl>+", "⌃"),

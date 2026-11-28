@@ -101,7 +101,7 @@ def test_registered_mapping_covers_modes_pause_and_panel_toggle(cfg, monkeypatch
     listener = hk.HotkeyListener(cfg, lambda ev: None)
     assert listener.start() is True
     assert set(seen) == {
-        "<cmd>+<shift>+1",
+        cfg.modes[0].hotkey,  # <cmd>+<shift>+1, or <ctrl>+<alt>+1 on Windows
         cfg.pause_hotkey,
         cfg.hud.toggle_hotkey,
     }
@@ -121,7 +121,7 @@ def test_callback_submits_the_right_event(cfg, monkeypatch):
     listener = hk.HotkeyListener(cfg, got.append)
     assert listener.start() is True
 
-    captured["<cmd>+<shift>+1"]()
+    captured[cfg.modes[0].hotkey]()
     captured[cfg.pause_hotkey]()
     listener.stop()
 

@@ -170,7 +170,21 @@ def test_window_id_is_none_until_realised(hud):
         ("<cmd>+<shift>+0", "⌘⇧0"),
     ],
 )
-def test_hotkeys_render_as_mac_symbols(raw, pretty):
+def test_hotkeys_render_as_mac_symbols(raw, pretty, monkeypatch):
+    monkeypatch.setattr("glance.hud.IS_MAC", True)
+    assert _pretty(raw) == pretty
+
+
+@pytest.mark.parametrize(
+    "raw,pretty",
+    [
+        ("<ctrl>+<alt>+1", "Ctrl+Alt+1"),
+        ("<ctrl>+<alt>+.", "Ctrl+Alt+."),
+        ("<ctrl>+<shift>+g", "Ctrl+Shift+G"),
+    ],
+)
+def test_hotkeys_render_as_key_names_off_mac(raw, pretty, monkeypatch):
+    monkeypatch.setattr("glance.hud.IS_MAC", False)
     assert _pretty(raw) == pretty
 
 
