@@ -156,6 +156,11 @@ def _eta(seconds: float) -> str:
     return f"{seconds:.0f} s"
 
 
+#: Ignore the measured rate until this many seconds of download have been
+#: timed. Below it the sample is too short to mean anything.
+RATE_SETTLE_S = 1.0
+
+
 def progress_line(label: str, have: int, total: int, rate: float) -> str:
     """'  weights:  42.0%  465 MB of 1.11 GB  1.3 MB/s  ~8 min left'"""
     left = f"~{_eta((total - have) / rate)} left" if rate > 0 and have < total else ""
@@ -203,7 +208,21 @@ def download(remote: Remote, dest: Path, label: str, retries: int = 80) -> Path:
                         have += len(chunk)
                         now = time.monotonic()
                         if now - last >= 1 or have == remote.size:
-                            rate = (have - done0) / max(now - t0, 1e-6)
+                            # A rate is only meaningful once enough time has
+                            # passed to measure one. max(elapsed, 1e-6) avoids
+                            # the ZeroDivisionError and reports nonsense
+                            # instead: the first sample timed a single 1 MB
+                            # chunk over microseconds and printed 2038 MB/s
+                            # with "~0 s left" at 2.5% done. progress_line
+                            # omits the rate and the estimate when rate is 0,
+                            # which is the honest thing to show until there is
+                            # something worth reporting.
+                            elapsed = now - t0
+                            rate = (
+                                (have - done0) / elapsed
+                                if elapsed >= RATE_SETTLE_S
+                                else 0.0
+                            )
                             # \r rewrites the one line; the padding wipes a
                             # longer previous one.
                             print("\r" + progress_line(label, have, remote.size, rate).ljust(78),

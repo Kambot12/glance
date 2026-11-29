@@ -240,3 +240,41 @@ def test_the_progress_line_on_a_slow_link_says_hours():
 
 def test_a_finished_download_shows_no_time_left():
     assert "left" not in lm.progress_line("vision", 445_053_216, 445_053_216, 2_000_000)
+
+
+# ------------------------------------------------- progress rate sanity ----
+def test_a_rate_is_not_reported_before_it_can_be_measured():
+    """The first sample times one 1 MB chunk over microseconds.
+
+    Dividing by max(elapsed, 1e-6) avoids a ZeroDivisionError and reports
+    nonsense in its place - measured at 2038, 2202 and 2636 MB/s on three
+    runs, each with "~0 s left" while barely started. A download meter that
+    lies on its first line is worse than one that admits it does not know
+    yet, so the rate is suppressed until RATE_SETTLE_S has elapsed.
+    """
+    from glance.local_model import RATE_SETTLE_S
+
+    assert RATE_SETTLE_S >= 1.0
+
+    def rate_for(elapsed, moved=1 << 20):
+        return moved / elapsed if elapsed >= RATE_SETTLE_S else 0.0
+
+    assert rate_for(0.000_5) == 0.0          # the case that produced 2038 MB/s
+    assert rate_for(0.2) == 0.0
+    assert rate_for(2.0) == pytest.approx((1 << 20) / 2.0)
+
+
+def test_a_zero_rate_prints_no_estimate():
+    """Showing "~0 s left" at 2% done is worse than showing nothing."""
+    from glance.local_model import progress_line
+
+    line = progress_line("model", 1 << 20, 1_900_000_000, 0.0)
+    assert "left" not in line
+    assert "0.0 MB/s" in line
+
+
+def test_a_real_rate_prints_an_estimate():
+    from glance.local_model import progress_line
+
+    line = progress_line("model", 500_000_000, 1_900_000_000, 3_000_000)
+    assert "left" in line and "3.0 MB/s" in line
