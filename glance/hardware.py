@@ -38,6 +38,11 @@ class Tier:
     #: Size tag in Qwen's GGUF repo and file names: Qwen/Qwen3-VL-<tag>-
     #: Instruct-GGUF holds Qwen3VL-<tag>-Instruct-Q4_K_M.gguf and its mmproj.
     gguf: str = ""
+    #: Solve mode must reason before it answers. A model writes one token at
+    #: a time, so "lead with the answer" makes it commit before it has worked
+    #: anything out; 2b then guessed (12 x 8 -> "112") and contradicted
+    #: itself in the reasoning that followed. Larger tiers answer first fine.
+    reason_first: bool = False
 
     @property
     def short(self) -> str:
@@ -49,7 +54,7 @@ class Tier:
 #: deepseek-r1) cannot see the capture at all. disk_gb is the Q4_K_M model
 #: plus its Q8_0 vision projector, as downloaded by scripts/model.py.
 TIERS = (
-    Tier("qwen3-vl:2b", 1.6, 2.6, "2B"),
+    Tier("qwen3-vl:2b", 1.6, 2.6, "2B", reason_first=True),
     Tier("qwen3-vl:4b", 3.0, 4.2, "4B"),
     Tier("qwen3-vl:8b", 5.8, 6.6, "8B"),
     Tier("qwen3-vl:30b", 19.3, 21.0, "30B-A3B"),

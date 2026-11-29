@@ -46,6 +46,12 @@ python scripts/model.py status      # is the server up, which model, where the l
 | `8b` | 5.8 GB | ~6.6 GB | 16 GB or Apple Silicon; what the prompts are tuned on |
 | `30b` | 19.3 GB | ~21 GB | 32 GB+ |
 
+With `2b`, solve mode works the answer out *before* giving it: a model that
+small, told to lead with the answer, commits to a guess and only does the
+working afterwards. Installing or switching to a larger size puts the
+answer-first wording back; a solve prompt you have edited yourself is left
+alone.
+
 (Use `.venv\Scripts\python` on Windows, `.venv/bin/python` on macOS, from the
 glance folder.) The server only listens on `127.0.0.1` and needs a key that
 the installer puts in glance's `.env`, so neither web pages nor other

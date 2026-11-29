@@ -360,7 +360,7 @@ def link(root: Path, tier: Tier, timeout_s: int, max_edge: int) -> Path:
     from glance import config_edit  # noqa: PLC0415
 
     config_edit.set_env(root, KEY_ENV, ensure_key())
-    return config_edit.update(root, [
+    path = config_edit.update(root, [
         ("provider", "base_url", f'"http://{HOST}:{PORT}/v1"'),
         ("provider", "model", f'"{tier.model}"'),
         ("provider", "api_key_env", KEY_ENV),
@@ -368,6 +368,16 @@ def link(root: Path, tier: Tier, timeout_s: int, max_edge: int) -> Path:
         ("provider", "timeout_s", str(timeout_s)),
         ("capture", "max_edge", str(max_edge)),
     ])
+    # Small models must reason before answering; switching to a larger tier
+    # puts the shipped answer-first wording back.
+    style = config_edit.set_solve_style(root, tier.reason_first)
+    if style == "custom":
+        _say("solve mode: your own prompt, left as it is")
+    elif tier.reason_first:
+        _say(f"solve mode: works the answer out before giving it ({tier.short} needs that)")
+    elif style == "changed":
+        _say("solve mode: answers first again (the default for this size)")
+    return path
 
 
 # ----------------------------------------------------------------- server ---
