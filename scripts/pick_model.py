@@ -13,7 +13,6 @@ Standard library only: the installers run this before anything else exists.
 from __future__ import annotations
 
 import argparse
-import re
 import shutil
 import subprocess
 import sys
@@ -22,35 +21,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from glance import config_edit  # noqa: E402
 from glance.hardware import TIERS, detect, recommend  # noqa: E402
 
 
-def _set(text: str, section: str, key: str, value: str) -> str:
-    """Replace `key:` inside the top-level `section:` block, keeping comments."""
-    block = re.compile(rf"(?ms)^{section}:\n(.*?)(?=^\S|\Z)")
-    m = block.search(text)
-    if not m:
-        return text.rstrip("\n") + f"\n\n{section}:\n  {key}: {value}\n"
-    body = m.group(1)
-    line = re.compile(rf"(?m)^(\s+)#?\s*{key}:[^\n#]*(#.*)?$")
-    if line.search(body):
-        new_body = line.sub(lambda lm: f"{lm.group(1)}{key}: {value}"
-                            + (f"  {lm.group(2)}" if lm.group(2) else ""), body, count=1)
-    else:
-        new_body = f"  {key}: {value}\n" + body
-    return text[: m.start(1)] + new_body + text[m.end(1):]
-
-
 def apply(model: str, timeout_s: int, max_edge: int) -> Path:
-    cfg = ROOT / "config.yaml"
-    if not cfg.exists():
-        shutil.copyfile(ROOT / "config.example.yaml", cfg)
-        print(f"created {cfg.name} from config.example.yaml")
-    text = cfg.read_text(encoding="utf-8")
-    text = _set(text, "provider", "model", f'"{model}"')
-    text = _set(text, "provider", "timeout_s", str(timeout_s))
-    text = _set(text, "capture", "max_edge", str(max_edge))
-    cfg.write_text(text, encoding="utf-8")
+    if not (ROOT / "config.yaml").exists():
+        print("created config.yaml from config.example.yaml")
+    cfg = config_edit.update(ROOT, [
+        ("provider", "model", f'"{model}"'),
+        ("provider", "timeout_s", str(timeout_s)),
+        ("capture", "max_edge", str(max_edge)),
+    ])
     return cfg
 
 

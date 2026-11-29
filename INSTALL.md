@@ -242,37 +242,37 @@ Right-clicking the panel gives the same menu.
 
 ## Windows
 
-Needs **Windows 10 version 2004 (build 19041) or newer**, or Windows 11, and
-`git`. Nothing else: the installer fetches uv, which fetches its own Python.
+Needs **Windows 10 version 2004 (build 19041) or newer**, or Windows 11.
+Nothing else - no git, no Python: the installer fetches uv, which fetches
+its own Python.
 
 ### 1. Install
 
 ```powershell
-git clone https://github.com/Kambot12/glance; cd glance
-.\install.cmd
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/Kambot12/glance/main/scripts/install.ps1 | iex"
 ```
 
-`install.cmd` (double-clicking it works too) does, in order:
+That downloads glance to `%LOCALAPPDATA%\Programs\glance`. From a download
+or clone, double-click `install.cmd` instead; it installs in place. Either
+way it does, in order:
 
-1. installs **uv** with `winget` if it is missing
+1. installs **uv** (with `winget`, or from uv's own checksummed release if
+   winget is missing or fails)
 2. `uv sync --extra hud` - Python 3.13, the pinned dependencies, the panel
-3. offers to install **Ollama** with `winget` and starts its server
-4. runs `scripts/pick_model.py --apply`: picks the qwen3-vl size this PC can
-   run and writes it into `config.yaml` (created from the example)
-5. `ollama pull`s that model, retrying - an interrupted download resumes
-6. runs `scripts/doctor.py`
+3. shows the model sizes with the one this PC can run marked, and asks
+4. `scripts/model.py install <size>`: downloads llama.cpp (the Vulkan build
+   if any GPU is visible, integrated graphics included, else the CPU build)
+   and the Qwen3-VL model, all resumable and checked against published
+   SHA-256s; generates the server's API key; points `config.yaml` and `.env`
+   at it; starts the server and waits until it answers
+5. adds **glance** to the Start menu, the desktop and sign-in
+6. starts glance
 
 Every step checks before it acts, so re-running it is how you resume or
-repair. Options: `-NoModel` skips the download, `-Startup` adds a sign-in
-shortcut, `-Yes` answers yes to the Ollama prompt.
-
-By hand, the same thing is:
-
-```powershell
-uv sync --extra hud
-.venv\Scripts\python scripts\pick_model.py --apply --pull
-.venv\Scripts\python scripts\doctor.py
-```
+repair. Options: `-Model 4b` skips the question, `-Cpu` never uses the GPU,
+`-NoStartup` leaves sign-in alone, `-Yes` takes the recommended answers.
+`install.cmd -Uninstall` removes the shortcuts, stops the server and offers
+to delete the downloads.
 
 ### 2. Run
 
@@ -299,16 +299,14 @@ A hotkey written without `<cmd>` is used exactly as written. On keyboard
 layouts where Ctrl+Alt is AltGr (German, Polish, ...) pick another
 combination, e.g. `<ctrl>+<shift>+1`.
 
-### 3. Start at sign-in (optional)
+### 3. Sign-in
 
-```powershell
-.\install.cmd -Startup
-```
-
-That puts a `glance` shortcut in `shell:startup`, running `pythonw.exe` so no
-console window opens; with no console, glance writes what it would have
-printed to `%LOCALAPPDATA%\glance\glance.log`. Delete the shortcut to undo. Ollama's own installer
-already starts it at sign-in.
+The installer puts a `glance` shortcut in `shell:startup` (skip it with
+`-NoStartup`). It runs `pythonw.exe`, so no console window opens; with no
+console, glance writes what it would have printed to
+`%LOCALAPPDATA%\glance\glance.log`. glance starts the model server itself,
+so that one shortcut brings everything up. Turn it off in Task Manager ->
+Startup apps.
 
 ### How Windows differs
 

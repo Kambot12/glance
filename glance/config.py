@@ -74,6 +74,9 @@ class ProviderConfig(Strict):
     timeout_s: float = Field(120.0, gt=0)
     max_tokens: int = Field(1024, gt=0)
     temperature: float = Field(0.2, ge=0, le=2)
+    # Start the llama-server that scripts/model.py installed when glance
+    # starts, unless it is already running. Set by `model.py install`.
+    local_server: bool = False
 
     @field_validator("api_key_env")
     @classmethod

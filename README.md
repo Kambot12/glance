@@ -7,27 +7,53 @@ Runs on **macOS** (built on macOS 27.2, arm64) and **Windows 10 2004+ / 11**
 
 ## Install
 
-One repo, one config file, one installer per platform. The installer picks
-the vision model this machine can actually run (`scripts/pick_model.py`) and
-downloads it.
+One command. It installs glance, asks which model you want (and suggests
+the one this machine can run), downloads it, locks the model server to your
+machine, links the two, starts glance, and starts it again at every sign-in.
 
-**Windows**
+**Windows 10 (2004+) / 11** - in PowerShell:
 
 ```powershell
-git clone https://github.com/Kambot12/glance; cd glance
-.\install.cmd          # uv, Python, deps, Ollama, the right model, readiness check
-.\glance.cmd           # start it - hotkeys are Ctrl+Alt+1..4
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/Kambot12/glance/main/scripts/install.ps1 | iex"
 ```
 
-**macOS**
+or download the repo and double-click **`install.cmd`**. Hotkeys: Ctrl+Alt+1..4.
+
+**macOS** (needs [Homebrew](https://brew.sh)) - in Terminal:
 
 ```bash
-git clone https://github.com/Kambot12/glance && cd glance
-./install.sh           # add --app to build glance.app and start it at login
-.venv/bin/python main.py --hud --processor openai   # hotkeys are ⌘⇧1..4
+curl -fsSL https://raw.githubusercontent.com/Kambot12/glance/main/install.sh | bash
 ```
 
-Details, permissions, autostart and troubleshooting: [INSTALL.md](INSTALL.md).
+Hotkeys: ⌘⇧1..4. macOS then asks for Screen Recording, Accessibility and
+Input Monitoring - allow glance in each.
+
+### The model
+
+glance reads your screen with a local vision model (Qwen3-VL) run by
+llama.cpp. Pick the size at install time, or change it whenever you like:
+
+```bash
+python scripts/model.py list        # sizes, what fits this machine, what is installed
+python scripts/model.py use 4b      # switch (downloads it first if needed)
+python scripts/model.py status      # is the server up, which model, where the log is
+```
+
+| Size | Download | RAM it wants | Good for |
+|---|---|---|---|
+| `2b` | 1.6 GB | ~2.6 GB | 6-8 GB laptops; summaries, reading text |
+| `4b` | 3.0 GB | ~4.2 GB | 8-12 GB; noticeably better at reasoning |
+| `8b` | 5.8 GB | ~6.6 GB | 16 GB or Apple Silicon; what the prompts are tuned on |
+| `30b` | 19.3 GB | ~21 GB | 32 GB+ |
+
+(Use `.venv\Scripts\python` on Windows, `.venv/bin/python` on macOS, from the
+glance folder.) The server only listens on `127.0.0.1` and needs a key that
+the installer puts in glance's `.env`, so neither web pages nor other
+machines can use it. glance starts it on launch; it keeps the model loaded
+across glance restarts.
+
+Details, Ollama or a cloud model instead, and troubleshooting:
+[INSTALL.md](INSTALL.md).
 
 **Extending it, or debugging something strange?** See [NOTES.md](NOTES.md) —
 every failure that cost real time, with the symptom that was visible, what was

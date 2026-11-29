@@ -388,6 +388,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.watch:
         cfg.watch.enabled = True
 
+    if cfg.provider.local_server and args.processor == "openai":
+        # The model server is glance's to start: it is detached, so it keeps
+        # running (and keeps the model loaded) across glance restarts.
+        from glance import local_model  # noqa: PLC0415
+
+        try:
+            log.info("%s", local_model.ensure_running())
+        except Exception as e:  # noqa: BLE001 - glance itself must still start
+            log.warning("could not start the local model server: %s: %s",
+                        type(e).__name__, e)
+
     problems = preflight(require_capture=args.source in ("screen", "sck"))
     if problems:
         for p in problems:

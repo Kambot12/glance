@@ -1,134 +1,183 @@
-# glance installer for Windows. Run it through install.cmd (double-click, or
-# `.\install.cmd` from a terminal) - Windows refuses to run .ps1 files directly
-# under its default execution policy.
+# glance installer for Windows 10 (2004+) and 11.
 #
-#   install.cmd              install, pick a model for this PC, download it
-#   install.cmd -NoModel     skip the model download (do it later)
-#   install.cmd -Startup     also start glance when you sign in
+# From the web - nothing else needed:
+#   powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/Kambot12/glance/main/scripts/install.ps1 | iex"
 #
-# Safe to re-run: every step checks before it acts, and an interrupted model
-# download resumes where it stopped.
+# From a download or clone: double-click install.cmd, or
+#   .\install.cmd [-Model 2b|4b|8b|30b] [-Cpu] [-NoStartup] [-Yes]
+#   .\install.cmd -Uninstall
+#
+# It installs Python (through uv) and glance's dependencies, downloads the
+# vision model you pick plus llama.cpp to run it, locks the model server to
+# this PC with an API key, links glance to it, adds glance to the Start menu
+# and to sign-in, and starts it. Safe to re-run: every step checks first, and
+# an interrupted download resumes where it stopped.
 
 param(
-    [switch]$NoModel,
-    [switch]$Startup,
-    [switch]$Yes
+    [string]$Model = '',
+    [switch]$Cpu,
+    [switch]$NoStartup,
+    [switch]$Yes,
+    [switch]$Uninstall,
+    [string]$Dir = ''
 )
 
 $ErrorActionPreference = 'Stop'
-$Root = Split-Path -Parent $PSScriptRoot
-Set-Location $Root
+$ProgressPreference = 'SilentlyContinue'   # PowerShell 5.1's progress bar makes downloads crawl
+$Repo = 'Kambot12/glance'
+$Branch = if ($env:GLANCE_BRANCH) { $env:GLANCE_BRANCH } else { 'main' }
 
 function Say($msg)  { Write-Host "==> $msg" -ForegroundColor Cyan }
 function Warn($msg) { Write-Host "warning: $msg" -ForegroundColor Yellow }
 
-function Confirm-Step($question) {
-    if ($Yes) { return $true }
-    $a = Read-Host "$question [Y/n]"
-    return ($a -eq '' -or $a -match '^[Yy]')
-}
-
-function Update-SessionPath {
-    # winget installs land on PATH for *new* shells only; pull them into this one.
-    $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-    $user = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $extra = @("$env:USERPROFILE\.local\bin", "$env:LOCALAPPDATA\Microsoft\WinGet\Links",
-               "$env:LOCALAPPDATA\Programs\Ollama")
-    $env:Path = (@($machine, $user) + $extra) -join ';'
-}
-
-function Invoke-WithRetry([scriptblock]$Block, [int]$Tries = 5) {
-    # Slow or flaky connections drop large downloads; uv and ollama both
-    # resume, so simply running the step again is the fix.
+function Invoke-Retry([scriptblock]$Block, [int]$Tries = 6) {
     for ($i = 1; $i -le $Tries; $i++) {
-        & $Block
-        if ($LASTEXITCODE -eq 0) { return $true }
-        Warn "attempt $i of $Tries failed (exit $LASTEXITCODE); retrying"
-        Start-Sleep -Seconds 5
+        # Reset first: a cmdlet leaves $LASTEXITCODE alone, so a stale value
+        # from an earlier native command would fail a successful download.
+        $global:LASTEXITCODE = 0
+        try { & $Block; if ($LASTEXITCODE -eq 0) { return $true } } catch { Warn $_ }
+        if ($i -lt $Tries) { Warn "attempt $i of $Tries failed; retrying"; Start-Sleep -Seconds (3 * $i) }
     }
     return $false
 }
 
+# --- 0. Get the code, when run straight from the web -------------------------
+$here = if ($PSScriptRoot) { Split-Path -Parent $PSScriptRoot } else { $null }
+if (-not $here -or -not (Test-Path (Join-Path $here 'main.py'))) {
+    $dest = if ($Dir) { $Dir } else { Join-Path $env:LOCALAPPDATA 'Programs\glance' }
+    Say "downloading glance ($Branch) to $dest"
+    $tmp = Join-Path $env:TEMP "glance-$([guid]::NewGuid().ToString('N'))"
+    New-Item -ItemType Directory -Force $tmp | Out-Null
+    $zip = Join-Path $tmp 'glance.zip'
+    $url = "https://github.com/$Repo/archive/refs/heads/$Branch.zip"
+    if (-not (Invoke-Retry { Invoke-WebRequest -UseBasicParsing $url -OutFile $zip })) {
+        throw "could not download $url"
+    }
+    Expand-Archive $zip -DestinationPath $tmp -Force
+    $src = Get-ChildItem $tmp -Directory | Select-Object -First 1
+    New-Item -ItemType Directory -Force $dest | Out-Null
+    # Copy over an existing install: config.yaml, .env and .venv are not in
+    # the archive, so an update keeps them.
+    Copy-Item -Path (Join-Path $src.FullName '*') -Destination $dest -Recurse -Force
+    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    $next = @{}
+    foreach ($k in $PSBoundParameters.Keys) { $next[$k] = $PSBoundParameters[$k] }
+    & (Join-Path $dest 'scripts\install.ps1') @next
+    return
+}
+$Root = $here
+Set-Location $Root
+$Py = Join-Path $Root '.venv\Scripts\python.exe'
+$Pyw = Join-Path $Root '.venv\Scripts\pythonw.exe'
+$Shortcuts = @(
+    (Join-Path ([Environment]::GetFolderPath('Programs')) 'glance.lnk'),
+    (Join-Path ([Environment]::GetFolderPath('Desktop')) 'glance.lnk'),
+    (Join-Path ([Environment]::GetFolderPath('Startup')) 'glance.lnk')
+)
+
+# --- Uninstall ----------------------------------------------------------------
+if ($Uninstall) {
+    Say "stopping glance and its model server"
+    Get-CimInstance Win32_Process -Filter "Name='python.exe' or Name='pythonw.exe'" |
+        Where-Object { $_.CommandLine -like "*$Root*main.py*" -or $_.CommandLine -like '*main.py*--hud*' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $Py) { & $Py scripts\model.py stop }
+    foreach ($s in $Shortcuts) { if (Test-Path $s) { Remove-Item $s; Say "removed $s" } }
+    $data = Join-Path $env:LOCALAPPDATA 'glance'
+    $answer = if ($Yes) { 'y' } else { Read-Host "Also delete downloaded models and llama.cpp in $data? [y/N]" }
+    if ($answer -match '^[Yy]') { Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue; Say "removed $data" }
+    Write-Host "glance itself is in $Root - delete that folder to finish." -ForegroundColor Green
+    return
+}
+
+function Update-SessionPath {
+    $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $user = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $env:Path = (@($machine, $user, "$env:USERPROFILE\.local\bin",
+                   "$env:LOCALAPPDATA\Microsoft\WinGet\Links") -join ';')
+}
+
+function Install-UvDirect {
+    # winget is missing on some machines and fails on flaky connections; uv's
+    # own release zip, checked against its published SHA-256, works anywhere.
+    $rel = Invoke-RestMethod -UseBasicParsing 'https://api.github.com/repos/astral-sh/uv/releases/latest'
+    $asset = $rel.assets | Where-Object { $_.name -eq 'uv-x86_64-pc-windows-msvc.zip' }
+    $sumUrl = ($rel.assets | Where-Object { $_.name -eq 'uv-x86_64-pc-windows-msvc.zip.sha256' }).browser_download_url
+    $tmp = Join-Path $env:TEMP 'uv-install.zip'
+    if (-not (Invoke-Retry { Invoke-WebRequest -UseBasicParsing $asset.browser_download_url -OutFile $tmp })) { throw 'could not download uv' }
+    $want = ((Invoke-WebRequest -UseBasicParsing $sumUrl).Content -split '\s+')[0]
+    if ((Get-FileHash $tmp -Algorithm SHA256).Hash -ne $want.ToUpper()) { throw 'uv download failed its checksum' }
+    $bin = "$env:USERPROFILE\.local\bin"
+    New-Item -ItemType Directory -Force $bin | Out-Null
+    Expand-Archive $tmp -DestinationPath $bin -Force
+    $user = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if ($user -notlike "*$bin*") { [Environment]::SetEnvironmentVariable('Path', "$bin;$user", 'User') }
+}
+
 Update-SessionPath
 
-# --- 1. uv ------------------------------------------------------------------
+# --- 1. uv (which brings its own Python) ---------------------------------------
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
-    Say "uv (Python package manager) is not installed"
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-        throw "winget is missing. Install uv from https://docs.astral.sh/uv/ and re-run."
+    Say "installing uv (Python package manager)"
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        winget install --id astral-sh.uv -e --silent --accept-source-agreements --accept-package-agreements | Out-Null
+        Update-SessionPath
     }
-    winget install --id astral-sh.uv -e --accept-source-agreements --accept-package-agreements
-    Update-SessionPath
-    if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
-        throw "uv did not install. Re-run install.cmd, or install it from https://docs.astral.sh/uv/"
-    }
+    if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { Install-UvDirect; Update-SessionPath }
 }
-Say "uv $(uv --version)"
+Say "$(uv --version)"
 
-# --- 2. Python + dependencies ------------------------------------------------
-# uv downloads its own Python 3.13, so nothing from python.org or the Store is
-# needed. The hud extra is the floating panel (PyQt6).
+# --- 2. Python + dependencies --------------------------------------------------
 $env:UV_HTTP_TIMEOUT = '180'
 $env:UV_HTTP_RETRIES = '10'
-Say "installing Python and dependencies (first run downloads ~150 MB)"
-if (-not (Invoke-WithRetry { uv sync --python 3.13 --extra hud })) {
-    throw "dependency install failed; check your connection and re-run install.cmd"
-}
-$Py = Join-Path $Root '.venv\Scripts\python.exe'
-
-# --- 3. Ollama (runs the model) ----------------------------------------------
-$haveOllama = [bool](Get-Command ollama -ErrorAction SilentlyContinue)
-if (-not $haveOllama) {
-    Say "Ollama (runs the vision model locally) is not installed"
-    if (Confirm-Step "Install Ollama with winget now? (~2 GB download)") {
-        winget install --id Ollama.Ollama -e --accept-source-agreements --accept-package-agreements
-        Update-SessionPath
-        $haveOllama = [bool](Get-Command ollama -ErrorAction SilentlyContinue)
-    }
-    if (-not $haveOllama) {
-        Warn "no Ollama. Install it from https://ollama.com/download, then run: install.cmd"
-    }
-}
-if ($haveOllama) {
-    # The installer starts the tray app; make sure the server is up either way.
-    try {
-        Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 http://127.0.0.1:11434/api/tags | Out-Null
-    } catch {
-        Say "starting the Ollama server"
-        Start-Process -WindowStyle Hidden ollama -ArgumentList 'serve'
-        Start-Sleep -Seconds 4
-    }
+Say "installing Python and glance's dependencies"
+if (-not (Invoke-Retry { uv sync --python 3.13 --extra hud })) {
+    throw "dependency install failed; check the connection and run the installer again"
 }
 
-# --- 4. Model sized for this PC ----------------------------------------------
-Say "choosing a vision model for this PC"
-& $Py scripts\pick_model.py --apply
-if ($haveOllama -and -not $NoModel) {
-    $model = (& $Py -c "from glance.config import load_config; print(load_config('config.yaml').provider.model)").Trim()
-    Say "downloading $model (resumes if the connection drops)"
-    if (-not (Invoke-WithRetry { ollama pull $model } 20)) {
-        Warn "model download did not finish. Re-run install.cmd to resume it."
+# --- 3. The model ---------------------------------------------------------------
+if (-not $Model) {
+    $recommended = (& $Py -c "from glance.hardware import detect, recommend; print(recommend(detect()).tier.short)").Trim()
+    if ($Yes) { $Model = $recommended } else {
+        Write-Host ""
+        & $Py scripts\model.py list
+        Write-Host ""
+        $answer = Read-Host "Which model? Enter for $recommended"
+        $Model = if ($answer.Trim()) { $answer.Trim() } else { $recommended }
     }
 }
+Say "installing the $Model model, llama.cpp, and locking the server to this PC"
+$installArgs = @('scripts\model.py', 'install', $Model)
+if ($Cpu) { $installArgs += '--cpu' }
+& $Py @installArgs
+if ($LASTEXITCODE -ne 0) { throw "model install did not finish - run the installer again to resume" }
 
-# --- 5. Optional: start at sign-in -------------------------------------------
-if ($Startup) {
-    $lnk = Join-Path ([Environment]::GetFolderPath('Startup')) 'glance.lnk'
-    $sh = New-Object -ComObject WScript.Shell
-    $s = $sh.CreateShortcut($lnk)
-    # pythonw: no console window; the tray icon is the way back in.
-    $s.TargetPath = Join-Path $Root '.venv\Scripts\pythonw.exe'
+# --- 4. Start menu, desktop, sign-in ---------------------------------------------
+$sh = New-Object -ComObject WScript.Shell
+$wanted = if ($NoStartup) { $Shortcuts[0..1] } else { $Shortcuts }
+foreach ($path in $wanted) {
+    $s = $sh.CreateShortcut($path)
+    # pythonw: no console window. glance starts the model server itself.
+    $s.TargetPath = $Pyw
     $s.Arguments = 'main.py --hud --processor openai'
     $s.WorkingDirectory = $Root
-    $s.Description = 'glance'
+    $s.Description = 'glance - screen to vision model'
+    $s.IconLocation = 'C:\Windows\System32\shell32.dll,22'
     $s.Save()
-    Say "glance will start when you sign in ($lnk). Delete that shortcut to undo."
 }
+Say ("shortcuts: Start menu, desktop" + $(if ($NoStartup) { '' } else { ', and sign-in' }))
 
-# --- 6. Report ---------------------------------------------------------------
-Say "readiness check"
-& $Py scripts\doctor.py
+# --- 5. Start it now ---------------------------------------------------------------
+Get-CimInstance Win32_Process -Filter "Name='python.exe' or Name='pythonw.exe'" |
+    Where-Object { $_.CommandLine -like '*main.py*--hud*' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }  # pick up the new config
+Start-Process -FilePath $Pyw -ArgumentList 'main.py', '--hud', '--processor', 'openai' -WorkingDirectory $Root
+
 Write-Host ""
-Write-Host "Start glance:   .\glance.cmd" -ForegroundColor Green
-Write-Host "Hotkeys:        Ctrl+Alt+1 summarize   Ctrl+Alt+2 solve   Ctrl+Alt+3 explain code"
-Write-Host "                Ctrl+Alt+4 dashboard   Ctrl+Alt+0 pause   Ctrl+Alt+. show/hide panel"
+Write-Host "glance is running - the panel is at the top of the screen." -ForegroundColor Green
+Write-Host "  Ctrl+Alt+1 summarize   Ctrl+Alt+2 solve   Ctrl+Alt+3 explain code"
+Write-Host "  Ctrl+Alt+4 dashboard   Ctrl+Alt+0 pause   Ctrl+Alt+. show/hide panel"
+Write-Host ""
+Write-Host "Models:  .venv\Scripts\python scripts\model.py list | use 8b | status"
+Write-Host "Logs:    $env:LOCALAPPDATA\glance"
+Write-Host "Remove:  .\install.cmd -Uninstall"

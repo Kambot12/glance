@@ -9,8 +9,8 @@ Where the model runs decides what "fits" means:
   Apple Silicon  GPU via Metal, sharing system RAM - the RAM is the budget
   NVIDIA         fast only if the model fits in VRAM; otherwise it spills to
                  the CPU and runs at CPU speed
-  anything else  CPU. Integrated Intel/AMD graphics are not used by Ollama, so
-                 system RAM is the budget and the core count sets the speed
+  anything else  CPU, or an integrated GPU through llama.cpp's Vulkan build -
+                 either way it is system RAM, so RAM is the budget
 
 Only the standard library is used, so this runs before `uv sync` has.
 """
@@ -27,22 +27,45 @@ GB = 1024**3
 
 @dataclass(frozen=True)
 class Tier:
+    #: The name glance asks for: an Ollama tag, and the --alias the local
+    #: llama-server is started with, so config.yaml reads the same either way.
     model: str
     disk_gb: float
     #: Total memory the model wants while answering an image: weights plus
     #: the vision encoder's activations and a working context. Measured for
     #: 8b (6.1 GB peak on an M1 Pro); the others scaled from their weights.
     peak_gb: float
+    #: Size tag in Qwen's GGUF repo and file names: Qwen/Qwen3-VL-<tag>-
+    #: Instruct-GGUF holds Qwen3VL-<tag>-Instruct-Q4_K_M.gguf and its mmproj.
+    gguf: str = ""
+
+    @property
+    def short(self) -> str:
+        """'2b', '4b', ... - what people type: scripts/model.py install 4b."""
+        return self.model.split(":", 1)[1]
 
 
 #: Smallest first. All are vision models; text-only models (llama3.1,
-#: deepseek-r1) cannot see the capture at all.
+#: deepseek-r1) cannot see the capture at all. disk_gb is the Q4_K_M model
+#: plus its Q8_0 vision projector, as downloaded by scripts/model.py.
 TIERS = (
-    Tier("qwen3-vl:2b", 1.9, 2.6),
-    Tier("qwen3-vl:4b", 3.3, 4.2),
-    Tier("qwen3-vl:8b", 6.1, 6.6),
-    Tier("qwen3-vl:30b", 19.0, 21.0),
+    Tier("qwen3-vl:2b", 1.6, 2.6, "2B"),
+    Tier("qwen3-vl:4b", 3.0, 4.2, "4B"),
+    Tier("qwen3-vl:8b", 5.8, 6.6, "8B"),
+    Tier("qwen3-vl:30b", 19.3, 21.0, "30B-A3B"),
 )
+
+
+def tier(name: str) -> Tier:
+    """'4b', '4B', 'qwen3-vl:4b' -> the Tier. ValueError for anything else."""
+    wanted = name.strip().lower()
+    for t in TIERS:
+        if wanted in (t.short, t.model, t.gguf.lower()):
+            return t
+    raise ValueError(
+        f"unknown model size {name!r}; choose one of "
+        + ", ".join(t.short for t in TIERS)
+    )
 
 #: Kept free for the OS, a browser and glance itself.
 OS_RESERVE_GB = {"Darwin": 4.0, "Windows": 3.5, "Linux": 2.5}
