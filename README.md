@@ -7,9 +7,11 @@ Runs on **macOS** (built on macOS 27.2, arm64) and **Windows 10 2004+ / 11**
 
 ## Install
 
-One command. It installs glance, asks which model you want (and suggests
-the one this machine can run), downloads it, locks the model server to your
-machine, links the two, starts glance, and starts it again at every sign-in.
+One command. It installs glance, checks the machine - CPU, RAM and graphics
+card, integrated graphics included - recommends the model that fits, shows
+every size and lets you pick (Enter takes the recommendation), downloads it,
+locks the model server to your machine, links the two, starts glance, and
+starts it again at every sign-in.
 
 **Windows 10 (2004+) / 11** - in PowerShell:
 

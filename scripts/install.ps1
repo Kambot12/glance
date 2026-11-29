@@ -136,14 +136,29 @@ if (-not (Invoke-Retry { uv sync --python 3.13 --extra hud })) {
 }
 
 # --- 3. The model ---------------------------------------------------------------
+# Check the machine (CPU, RAM, graphics), recommend a size, show them all,
+# and let the user choose - Enter takes the recommendation.
+$fit = (& $Py -c "from glance.hardware import TIERS, detect, recommend; r = recommend(detect()); print(r.tier.short, r.budget_gb, *(f'{t.short}={t.peak_gb}' for t in TIERS))").Trim() -split ' '
+$recommended = $fit[0]
+$budget = [double]$fit[1]
+$needs = @{}
+foreach ($pair in $fit[2..($fit.Count - 1)]) { $k, $v = $pair -split '='; $needs[$k] = [double]$v }
+$sizes = @($needs.Keys | Sort-Object { $needs[$_] })
 if (-not $Model) {
-    $recommended = (& $Py -c "from glance.hardware import detect, recommend; print(recommend(detect()).tier.short)").Trim()
+    Say "checking this PC"
+    & $Py scripts\model.py list
+    Write-Host ""
     if ($Yes) { $Model = $recommended } else {
-        Write-Host ""
-        & $Py scripts\model.py list
-        Write-Host ""
-        $answer = Read-Host "Which model? Enter for $recommended"
-        $Model = if ($answer.Trim()) { $answer.Trim() } else { $recommended }
+        while (-not $Model) {
+            $answer = (Read-Host "Which model? Type 2b, 4b, 8b or 30b, or press Enter for $recommended").Trim().ToLower()
+            if (-not $answer) { $answer = $recommended }
+            if ($sizes -notcontains $answer) { Warn "'$answer' is not one of: $($sizes -join ', ')"; continue }
+            if ($needs[$answer] -gt $budget) {
+                $sure = Read-Host "$answer needs about $($needs[$answer]) GB and this PC has room for about $([math]::Round($budget, 1)) GB - it will be very slow. Use it anyway? [y/N]"
+                if ($sure -notmatch '^[Yy]') { continue }
+            }
+            $Model = $answer
+        }
     }
 }
 Say "installing the $Model model, llama.cpp, and locking the server to this PC"

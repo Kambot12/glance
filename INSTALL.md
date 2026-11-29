@@ -259,7 +259,11 @@ way it does, in order:
 1. installs **uv** (with `winget`, or from uv's own checksummed release if
    winget is missing or fails)
 2. `uv sync --extra hud` - Python 3.13, the pinned dependencies, the panel
-3. shows the model sizes with the one this PC can run marked, and asks
+3. checks the PC - CPU, RAM, and the graphics card from the registry
+   (discrete NVIDIA / Radeon RX / Arc cards by their own memory; integrated
+   graphics by the RAM reserved for them) - recommends a size with the
+   reasons, lists every size, and asks. Enter takes the recommendation; a
+   typo asks again; a size too big for the PC asks for confirmation first
 4. `scripts/model.py install <size>`: downloads llama.cpp (the Vulkan build
    if any GPU is visible, integrated graphics included, else the CPU build)
    and the Qwen3-VL model, all resumable and checked against published

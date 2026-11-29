@@ -24,26 +24,46 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from glance import local_model as lm  # noqa: E402
-from glance.hardware import TIERS, detect, recommend, tier  # noqa: E402
+from glance.hardware import TIERS, describe, detect, recommend, tier  # noqa: E402
+
+
+#: What each size is like to use, for the choice in the installer.
+GOOD_FOR = {
+    "2b": "fast on small machines; summaries and reading text, simple maths",
+    "4b": "noticeably better at reasoning, maths and code",
+    "8b": "what glance's prompts are tuned on; strong all round",
+    "30b": "the smartest; needs a big machine",
+}
 
 
 def cmd_list(_args) -> int:
     hw = detect()
     rec = recommend(hw)
     state = lm.State.load()
-    runs_on = ("GPU" if state.gpu else "CPU") if state else rec.runs_on
-    print(f"this machine: {hw.ram_gb:.1f} GB RAM, {hw.cpu_cores} logical cores, {runs_on}\n")
-    print("  size  download  needs RAM")
+    print("Your machine")
+    for line in describe(hw):
+        print(f"  {line}")
+    print(f"  Model runs on  {rec.runs_on}")
+    print(f"\nRecommended: {rec.tier.short}" + ("" if rec.fits else "  (tight - close other apps)"))
+    for r in rec.reasons:
+        print(f"  - {r}")
+    print("\nAvailable models (bigger is smarter, and slower):")
+    print("       size  download  needs RAM")
     for t in TIERS:
         marks = []
         if t == rec.tier:
-            marks.append("recommended")
+            marks.append("RECOMMENDED")
+        elif t.peak_gb > rec.budget_gb:
+            marks.append("too big for this machine - it would swap and crawl")
         if lm.installed(t):
             marks.append("installed")
         if state and state.model == t.model:
             marks.append("in use")
-        print(f"  {t.short:4}  {t.disk_gb:5.1f} GB  ~{t.peak_gb:4.1f} GB   {', '.join(marks)}")
-    print("\nbigger is smarter and slower. Install one with:  python scripts/model.py install <size>")
+        pointer = " -> " if t == rec.tier else "    "
+        print(f"  {pointer} {t.short:4}  {t.disk_gb:5.1f} GB  ~{t.peak_gb:4.1f} GB  "
+              f"{GOOD_FOR.get(t.short, '')}")
+        if marks:
+            print(f"                                  [{', '.join(marks)}]")
     return 0
 
 

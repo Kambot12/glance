@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from glance import config_edit  # noqa: E402
-from glance.hardware import TIERS, detect, recommend  # noqa: E402
+from glance.hardware import TIERS, describe, detect, recommend  # noqa: E402
 
 
 def apply(model: str, timeout_s: int, max_edge: int) -> Path:
@@ -59,10 +59,8 @@ def main(argv: list[str] | None = None) -> int:
     rec = recommend(hw)
     model = args.model or rec.tier.model
 
-    gpu = {"apple": "Apple Silicon (Metal)", "nvidia": f"{hw.gpu_name} ({hw.vram_gb:.0f} GB)"}
-    print(f"machine : {hw.system} {hw.machine}, {hw.cpu_cores} logical cores, "
-          f"{hw.ram_gb:.1f} GB RAM")
-    print(f"gpu     : {gpu.get(hw.accelerator, 'none usable - CPU inference')}")
+    for line in describe(hw):
+        print(line)
     print(f"model   : {model}" + ("  (your override)" if args.model else ""))
     print(f"runs on : {rec.runs_on}")
     for r in rec.reasons:
