@@ -61,6 +61,8 @@ def _patch(monkeypatch, cls):
     import pynput.keyboard
 
     monkeypatch.setattr(pynput.keyboard, "GlobalHotKeys", cls)
+    # These cover the pynput path (macOS/Linux); Windows uses RegisterHotKey.
+    monkeypatch.setattr(hk.platform, "system", lambda: "Darwin")
 
 
 def test_start_reports_failure_when_listener_thread_dies(cfg, monkeypatch):
@@ -183,36 +185,123 @@ def test_priming_never_raises_even_if_pynput_changes(monkeypatch):
     assert hk.prime_keycode_context() is False
 
 
-# ------------------------------------------------------- Windows AltGr ---
-@pytest.mark.skipif(sys.platform != "win32", reason="AltGr handling is Windows-only")
+# ------------------------------------------------- Windows RegisterHotKey ---
+from glance import hotkeys_win as hw  # noqa: E402  (pure parsing works anywhere)
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="RegisterHotKey is Windows-only")
+
+
 @pytest.mark.parametrize(
-    "keys",
+    "combo,expected",
     [
-        ("ctrl_l", "alt_l"),
-        ("ctrl_r", "alt_gr"),   # both right-hand keys: never fired before
-        ("ctrl_l", "alt_gr"),
+        ("<ctrl>+<alt>+1", (hw.MOD_CONTROL | hw.MOD_ALT, 0x31)),
+        ("<ctrl>+<alt>+0", (hw.MOD_CONTROL | hw.MOD_ALT, 0x30)),
+        ("<ctrl>+<shift>+g", (hw.MOD_CONTROL | hw.MOD_SHIFT, ord("G"))),
+        ("<cmd>+<f9>", (hw.MOD_WIN, 0x78)),
+        ("<ctrl>+<alt>+.", (hw.MOD_CONTROL | hw.MOD_ALT, 0xBE)),  # via VkKeyScan
     ],
 )
-def test_right_alt_counts_as_alt_on_windows(keys):
-    """The key events here are the ones a real keyboard produced on Windows 11."""
-    from pynput import keyboard
-
-    fired = []
-    cls = hk.altgr_as_alt(keyboard.GlobalHotKeys, keyboard.Key)
-    listener = cls({"<ctrl>+<alt>+1": lambda: fired.append(True)})  # never started
-    for name in keys:
-        listener._on_press(getattr(keyboard.Key, name), False)
-    listener._on_press(keyboard.KeyCode(vk=49, _scan=2), False)
-    assert fired == [True]
+def test_pynput_syntax_maps_to_register_hotkey(combo, expected):
+    fake_scan = {".": 0xBE}.get  # US layout: '.' is VK_OEM_PERIOD, no Shift
+    assert hw.parse(combo, vk_scan=fake_scan) == expected
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="AltGr handling is Windows-only")
-def test_injected_keys_still_never_fire():
-    from pynput import keyboard
+def test_a_shifted_character_adds_shift():
+    assert hw.parse("<ctrl>+?", vk_scan=lambda c: 0x1BF) == (hw.MOD_CONTROL | hw.MOD_SHIFT, 0xBF)
 
-    fired = []
-    cls = hk.altgr_as_alt(keyboard.GlobalHotKeys, keyboard.Key)
-    listener = cls({"<ctrl>+<alt>+1": lambda: fired.append(True)})
-    for key in (keyboard.Key.ctrl_l, keyboard.Key.alt_gr, keyboard.KeyCode(vk=49, _scan=2)):
-        listener._on_press(key, True)
-    assert fired == []
+
+@pytest.mark.parametrize("bad", ["<ctrl>+<alt>", "<ctrl>+<nope>+1", "<ctrl>+ab"])
+def test_unreadable_combos_are_rejected(bad):
+    with pytest.raises(ValueError):
+        hw.parse(bad)
+
+
+def _press(*vks):
+    """Inject a key chord the way a keyboard would: down in order, up reversed.
+
+    RegisterHotKey, unlike pynput's hook, also answers injected input - which
+    is what makes this end-to-end test possible at all.
+    """
+    import ctypes
+
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP = 0x1, 0x2
+    extended = {0xA3, 0xA5}  # right Ctrl, right Alt
+    u = ctypes.WinDLL("user32")
+    for vk in vks:
+        u.keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY if vk in extended else 0, 0)
+    for vk in reversed(vks):
+        u.keybd_event(vk, 0, (KEYEVENTF_EXTENDEDKEY if vk in extended else 0) | KEYEVENTF_KEYUP, 0)
+
+
+#: Far from anything glance or Windows binds, so the test cannot fire either.
+TEST_COMBO = "<ctrl>+<alt>+<shift>+<f9>"
+VK_F9, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LSHIFT = 0x78, 0xA2, 0xA3, 0xA4, 0xA5, 0xA0
+
+
+@windows_only
+@pytest.mark.parametrize(
+    "chord",
+    [
+        (VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_F9),
+        (VK_RCONTROL, VK_RMENU, VK_LSHIFT, VK_F9),  # right-hand Ctrl + Alt
+    ],
+)
+def test_a_registered_hotkey_fires_once_per_press(chord):
+    import time
+
+    fired = threading.Event()
+    count = []
+
+    def cb():
+        count.append(1)
+        fired.set()
+
+    listener = hw.WinHotkeys({TEST_COMBO: cb})
+    listener.start()
+    try:
+        assert listener.wait_ready() and listener.registered == [TEST_COMBO]
+        _press(*chord)
+        assert fired.wait(3), "Windows never delivered WM_HOTKEY"
+        time.sleep(0.3)
+        assert count == [1]
+    finally:
+        listener.stop()
+    assert not listener.is_alive()
+
+
+@windows_only
+def test_a_combo_owned_elsewhere_is_reported_not_silently_dead():
+    first = hw.WinHotkeys({TEST_COMBO: lambda: None})
+    first.start()
+    first.wait_ready()
+    second = hw.WinHotkeys({TEST_COMBO: lambda: None})
+    second.start()
+    second.wait_ready()
+    try:
+        assert second.registered == []
+        assert "another program" in second.failed[TEST_COMBO]
+    finally:
+        second.stop()
+        first.stop()
+
+
+@windows_only
+def test_the_listener_uses_register_hotkey_on_windows():
+    # Not the shipped Ctrl+Alt+<n>: a running glance owns those, and the
+    # point of RegisterHotKey is that a second owner is refused.
+    from glance.config import HudConfig
+
+    cfg = AppConfig(
+        modes=[ModeConfig(name="summarize", hotkey="<ctrl>+<alt>+<shift>+q", system_prompt="s")],
+        pause_hotkey="<ctrl>+<alt>+<shift>+w",
+        hud=HudConfig(toggle_hotkey="<ctrl>+<alt>+<shift>+e"),
+    )
+    listener = hk.HotkeyListener(cfg, lambda ev: None)
+    assert listener.start() is True
+    try:
+        assert isinstance(listener._listener, hw.WinHotkeys)
+        assert set(listener._listener.registered) == {
+            "<ctrl>+<alt>+<shift>+q", "<ctrl>+<alt>+<shift>+w", "<ctrl>+<alt>+<shift>+e",
+        }
+    finally:
+        listener.stop()

@@ -220,6 +220,28 @@ restart.
 `suppress` defaults off, so the focused application also receives ⌘⇧2. A web
 page watching for unusual modifier combinations can see it.
 
+### On Windows the hook dies silently; use RegisterHotKey
+
+pynput's Windows listener is a low-level keyboard hook (`WH_KEYBOARD_LL`):
+every keystroke on the system calls into Python, and if one call runs past
+`LowLevelHooksTimeout` Windows removes the hook without telling anyone. On
+a 2-core laptop with the model server holding most of the RAM this
+happened in ordinary use: glance logged all six hotkeys as registered,
+stayed up, answered its web view - and never saw another keypress until it
+was restarted. The first Windows fix (folding AltGr into Alt) was real but
+treated a symptom of the same backend.
+
+Windows now uses `RegisterHotKey` (`glance/hotkeys_win.py`): Windows does
+the matching and posts `WM_HOTKEY` for the registered combos only, so
+nothing runs per keystroke and nothing can time out. `MOD_NOREPEAT` stops
+the double-fire a held key caused, AltGr arrives as Ctrl+Alt with no
+special case, and a combo another program owns fails at registration with
+its name in the log instead of quietly never firing. Unlike the hook it
+also answers injected input, so `tests/test_hotkeys.py` presses real
+chords through `keybd_event` - the first hotkey test here that does not
+need a human. And unlike the hook it consumes the keystroke: the focused
+application (or web page) no longer receives Ctrl+Alt+<n> at all.
+
 ---
 
 ## Model and conversation

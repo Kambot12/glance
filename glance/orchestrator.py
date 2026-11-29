@@ -249,8 +249,9 @@ class Orchestrator:
         self._maybe_save(frame)
 
         log.info(
-            "%s %s -> %s (capture %.0f ms)",
+            "%s %s %s -> %s (capture %.0f ms)",
             "watch" if watch else origin,
+            mode.name,
             frame,
             self.processor.endpoint,
             (time.perf_counter() - t0) * 1000,

@@ -93,53 +93,60 @@ def prime_keycode_context() -> bool:
         return False
 
 
-def altgr_as_alt(base, Key):
-    """GlobalHotKeys that treats the right-hand Alt as <alt>.
-
-    On Windows the right Alt key is AltGr, and pynput reports it as
-    Key.alt_gr - which its canonical() leaves alone rather than folding into
-    Key.alt the way it folds alt_l and alt_r. So Ctrl+Alt+1 typed with the
-    right-hand keys never matched '<ctrl>+<alt>+1'. Measured on Windows 11:
-    left Ctrl + left Alt + 1 fired every time; right Ctrl + right Alt + 1,
-    and left Ctrl + right Alt + 1, never did.
-
-    (Windows also synthesises a left-Ctrl press with AltGr, so AltGr+1 on
-    its own fires a Ctrl+Alt hotkey too. That is how Windows defines AltGr.)
-    """
-
-    class _GlobalHotKeys(base):
-        def canonical(self, key):
-            if key == Key.alt_gr:
-                return Key.alt
-            return super().canonical(key)
-
-    return _GlobalHotKeys
-
-
 class HotkeyListener:
     def __init__(self, cfg: AppConfig, submit) -> None:
         self.cfg = cfg
         self.submit = submit
         self._listener = None
 
-    def start(self) -> bool:
-        try:
-            from pynput import keyboard  # noqa: PLC0415
-        except ImportError:
-            log.error("pynput not installed; run with --no-hotkeys")
-            return False
-
+    def _mapping(self) -> dict:
         mapping = {
             m.hotkey: self._make(Event(kind="mode", mode=m.name, manual=True))
             for m in self.cfg.modes
         }
         mapping[self.cfg.pause_hotkey] = self._make(Event(kind="pause"))
         mapping[self.cfg.hud.toggle_hotkey] = self._make(Event(kind="panel"))
-        listener_cls = keyboard.GlobalHotKeys
-        if platform.system() == "Windows" and isinstance(listener_cls, type):
-            listener_cls = altgr_as_alt(listener_cls, keyboard.Key)
+        return mapping
+
+    def _labels(self) -> dict[str, str]:
+        labels = {m.hotkey: m.name for m in self.cfg.modes}
+        labels[self.cfg.pause_hotkey] = "pause/resume"
+        labels[self.cfg.hud.toggle_hotkey] = "show/hide panel"
+        return labels
+
+    def _start_windows(self) -> bool:
+        """RegisterHotKey: see hotkeys_win for why not pynput's hook."""
+        from glance.hotkeys_win import WinHotkeys  # noqa: PLC0415
+
+        listener = WinHotkeys(self._mapping())
+        listener.start()
+        if not listener.wait_ready():
+            log.error("hotkey thread did not start; continuing without hotkeys")
+            return False
+        labels = self._labels()
+        for combo in listener.registered:
+            log.info("hotkey %s -> %s", combo, labels[combo])
+        for combo, why in listener.failed.items():
+            log.error("hotkey %s (%s) not available: %s - pick another in config.yaml",
+                      combo, labels[combo], why)
+        if not listener.registered:
+            listener.stop()
+            return False
+        self._listener = listener
+        return True
+
+    def start(self) -> bool:
+        if platform.system() == "Windows":
+            return self._start_windows()
         try:
-            self._listener = listener_cls(mapping)
+            from pynput import keyboard  # noqa: PLC0415
+        except ImportError:
+            log.error("pynput not installed; run with --no-hotkeys")
+            return False
+
+        mapping = self._mapping()
+        try:
+            self._listener = keyboard.GlobalHotKeys(mapping)
             self._listener.start()
         except Exception as e:
             log.error("%s (%s: %s)", ACCESSIBILITY_HELP, type(e).__name__, e)
