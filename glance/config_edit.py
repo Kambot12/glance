@@ -50,6 +50,63 @@ def update(root: Path, changes: list[tuple[str, str, str]]) -> Path:
     return cfg
 
 
+#: Solve mode's CASE 1 paragraph, as shipped in config.example.yaml.
+#: tests/test_local_model.py fails if the example file drifts from this.
+SOLVE_ANSWER_FIRST = (
+    "Answer the question shown on screen. Lead with the answer itself: no",
+    "description of the screen, no restating of the question, no preamble, no",
+    '"the screen shows". Give it in full, never just a label: for multiple',
+    "choice give the option letter AND its text, and for a value include its",
+    "units. Then at most three sentences of reasoning, only where they",
+    "justify the answer. If there is no question on screen, reply with only:",
+    "no question on screen.",
+)
+
+#: The same paragraph for models that must work it out before answering
+#: (Tier.reason_first). Measured on qwen3-vl:2b: answer-first led with "112"
+#: for 12 x 8 and only reached 96 in the reasoning after it; reason-first got
+#: three quiz screens out of three.
+SOLVE_REASON_FIRST = (
+    "Answer the question shown on screen. Work it out FIRST, then answer.",
+    "Start with at most three short lines of working - the calculation or the",
+    "key reason, nothing else: no description of the screen, no restating of",
+    'the question, no preamble, no "the screen shows". Then end with one',
+    "final line in exactly this form: Answer: <the answer in full>. Never",
+    "just a label: for multiple choice give the option letter AND its text,",
+    'for example "Answer: C - 42 km", and for a value include its units. The',
+    "final line must agree with your working. If there is no question on",
+    "screen, reply with only: no question on screen.",
+)
+
+
+def _paragraph_re(lines: tuple[str, ...]) -> re.Pattern:
+    # Whitespace-tolerant, so a re-wrapped copy still matches; anchored at
+    # the line start so the indentation can be kept.
+    words = " ".join(lines).split()
+    return re.compile(r"(?m)^(?P<ind>[ \t]+)" + r"\s+".join(map(re.escape, words)))
+
+
+def set_solve_style(root: Path, reason_first: bool) -> str:
+    """Switch solve mode between answer-first and reason-first in config.yaml.
+
+    Returns 'changed', 'already' or 'custom'. A solve prompt matching
+    neither shipped wording has been edited by hand and is left alone.
+    """
+    cfg = root / "config.yaml"
+    text = cfg.read_text(encoding="utf-8")
+    want, other = ((SOLVE_REASON_FIRST, SOLVE_ANSWER_FIRST) if reason_first
+                   else (SOLVE_ANSWER_FIRST, SOLVE_REASON_FIRST))
+    if _paragraph_re(want).search(text):
+        return "already"
+    m = _paragraph_re(other).search(text)
+    if not m:
+        return "custom"
+    ind = m.group("ind")
+    replacement = "\n".join(ind + line for line in want)
+    cfg.write_text(text[: m.start()] + replacement + text[m.end():], encoding="utf-8")
+    return "changed"
+
+
 def set_env(root: Path, name: str, value: str) -> Path:
     """Set NAME=value in root/.env, replacing any earlier line for NAME."""
     env = root / ".env"

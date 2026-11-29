@@ -53,7 +53,7 @@ if [ ! -f "$SELF_DIR/main.py" ]; then
     git clone --branch "$BRANCH" "https://github.com/$REPO" "$DEST"
   else
     mkdir -p "$DEST"
-    curl -fsSL --retry 5 "https://github.com/$REPO/archive/refs/heads/$BRANCH.tar.gz" \
+    curl -fL --retry 5 --progress-bar "https://github.com/$REPO/archive/refs/heads/$BRANCH.tar.gz" \
       | tar -xz -C "$DEST" --strip-components 1
   fi
   args=()
@@ -98,12 +98,35 @@ for i in 1 2 3 4 5; do
 done
 
 # --- 3. The model --------------------------------------------------------------
+# Check the machine (CPU, RAM, graphics), recommend a size, show them all,
+# and let the user choose - Enter takes the recommendation.
 if [ -z "$MODEL" ]; then
   REC=$("$PY" -c "from glance.hardware import detect, recommend; print(recommend(detect()).tier.short)")
+  say "checking this Mac"
+  "$PY" scripts/model.py list; echo
   if [ "$YES" -eq 1 ]; then MODEL="$REC"; else
-    echo; "$PY" scripts/model.py list; echo
-    MODEL=$(ask "Which model? Enter for $REC: ")
-    MODEL="${MODEL:-$REC}"
+    while [ -z "$MODEL" ]; do
+      a=$(ask "Which model? Type 2b, 4b, 8b or 30b, or press Enter for $REC: " | tr 'A-Z' 'a-z')
+      a="${a:-$REC}"
+      # too_big prints how much it needs and how much there is, or nothing
+      too_big=$("$PY" -c "
+import sys
+from glance.hardware import detect, recommend, tier
+try:
+    t = tier(sys.argv[1])
+except ValueError:
+    print('unknown'); raise SystemExit
+r = recommend(detect())
+if t.peak_gb > r.budget_gb:
+    print(f'{t.peak_gb} {r.budget_gb:.1f}')" "$a")
+      if [ "$too_big" = "unknown" ]; then warn "'$a' is not one of: 2b, 4b, 8b, 30b"; continue; fi
+      if [ -n "$too_big" ]; then
+        set -- $too_big
+        sure=$(ask "$a needs about $1 GB and this Mac has room for about $2 GB - it will be very slow. Use it anyway? [y/N] ")
+        case "$sure" in [Yy]*) ;; *) continue ;; esac
+      fi
+      MODEL="$a"
+    done
   fi
 fi
 say "installing the $MODEL model, llama.cpp, and locking the server to this Mac"

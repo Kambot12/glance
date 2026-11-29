@@ -155,3 +155,88 @@ def test_extract_refuses_paths_outside_the_target(tmp_path):
     with pytest.raises(RuntimeError, match="outside"):
         lm._extract(z, tmp_path / "dest")
     assert not (tmp_path / "outside.txt").exists()
+
+
+# ------------------------------------------------------------ solve style ---
+from glance import config_edit  # noqa: E402
+
+
+def _fresh_config(tmp_path):
+    example = (ROOT / "config.example.yaml").read_text(encoding="utf-8")
+    (tmp_path / "config.example.yaml").write_text(example, encoding="utf-8")
+    return example
+
+
+def _case1(path):
+    prompt = load_config(path).mode("solve").system_prompt
+    return prompt.split("CASE 1", 1)[1].split("CASE 2", 1)[0]
+
+
+def test_the_shipped_example_still_has_the_answer_first_paragraph():
+    """If config.example.yaml's solve prompt is reworded, update the constant
+    too - otherwise switching tiers silently stops switching the prompt."""
+    text = (ROOT / "config.example.yaml").read_text(encoding="utf-8")
+    assert config_edit._paragraph_re(config_edit.SOLVE_ANSWER_FIRST).search(text)
+
+
+def test_2b_gets_the_reason_first_solve_prompt(tmp_path):
+    _fresh_config(tmp_path)
+    lm.link(tmp_path, tier("2b"), timeout_s=900, max_edge=1024)
+    case1 = _case1(tmp_path / "config.yaml")
+    assert "Work it out FIRST" in case1 and "Lead with the answer" not in case1
+    # everything else in the solve prompt, and the other modes, untouched
+    cfg = load_config(tmp_path / "config.yaml")
+    assert "CASE 2 - the user asks you something directly" in cfg.mode("solve").system_prompt
+    assert "LaTeX" in cfg.mode("solve").system_prompt
+    assert cfg.mode("summarize").system_prompt == load_config(
+        ROOT / "config.example.yaml").mode("summarize").system_prompt
+
+
+def test_larger_tiers_keep_answer_first(tmp_path):
+    example = _fresh_config(tmp_path)
+    lm.link(tmp_path, tier("8b"), timeout_s=120, max_edge=1600)
+    assert "Lead with the answer itself" in _case1(tmp_path / "config.yaml")
+    solve = lambda t: t.split("name: solve", 1)[1].split("name: explain_code", 1)[0]  # noqa: E731
+    assert solve((tmp_path / "config.yaml").read_text(encoding="utf-8")) == solve(example)
+
+
+def test_switching_2b_then_4b_restores_the_shipped_wording_exactly(tmp_path):
+    example = _fresh_config(tmp_path)
+    lm.link(tmp_path, tier("2b"), timeout_s=900, max_edge=1024)
+    lm.link(tmp_path, tier("4b"), timeout_s=900, max_edge=1024)
+    solve = lambda t: t.split("name: solve", 1)[1].split("name: explain_code", 1)[0]  # noqa: E731
+    assert solve((tmp_path / "config.yaml").read_text(encoding="utf-8")) == solve(example)
+
+
+def test_a_hand_edited_solve_prompt_is_left_alone(tmp_path):
+    example = _fresh_config(tmp_path)
+    custom = example.replace("Lead with the answer itself", "Always answer in French. Lead")
+    (tmp_path / "config.yaml").write_text(custom, encoding="utf-8")
+    assert config_edit.set_solve_style(tmp_path, reason_first=True) == "custom"
+    assert "Always answer in French" in (tmp_path / "config.yaml").read_text(encoding="utf-8")
+
+
+def test_setting_the_style_twice_is_a_no_op(tmp_path):
+    _fresh_config(tmp_path)
+    lm.link(tmp_path, tier("2b"), timeout_s=900, max_edge=1024)
+    before = (tmp_path / "config.yaml").read_text(encoding="utf-8")
+    assert config_edit.set_solve_style(tmp_path, reason_first=True) == "already"
+    assert (tmp_path / "config.yaml").read_text(encoding="utf-8") == before
+
+
+# --------------------------------------------------------------- progress ---
+def test_the_progress_line_says_how_far_how_fast_and_how_long():
+    line = lm.progress_line("weights", 465_000_000, 1_107_409_952, 1_300_000)
+    assert "42.0%" in line
+    assert "465 MB of 1.11 GB" in line
+    assert "1.3 MB/s" in line
+    assert "~8 min left" in line
+
+
+def test_the_progress_line_on_a_slow_link_says_hours():
+    line = lm.progress_line("weights", 100_000_000, 1_107_409_952, 80_000)  # 80 KB/s
+    assert "~3.5 h left" in line
+
+
+def test_a_finished_download_shows_no_time_left():
+    assert "left" not in lm.progress_line("vision", 445_053_216, 445_053_216, 2_000_000)

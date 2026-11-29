@@ -85,3 +85,69 @@ def test_apply_edits_only_the_three_keys_and_keeps_comments(tmp_path, monkeypatc
     from glance.config import load_config
 
     assert load_config(tmp_path / "config.yaml").provider.model == "qwen3-vl:2b"
+
+
+# ------------------------------------------------------ graphics detection ---
+from glance.hardware import classify, describe  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "name,vendor,integrated",
+    [
+        ("AMD Radeon(TM) Graphics", "amd", True),          # Ryzen APU (the test laptop)
+        ("AMD Radeon(TM) Vega 8 Graphics", "amd", True),
+        ("AMD Radeon RX 6600", "amd", False),
+        ("AMD Radeon RX 7900 XTX", "amd", False),
+        ("AMD Radeon Pro W6800", "amd", False),
+        ("Intel(R) UHD Graphics 620", "intel", True),
+        ("Intel(R) Iris(R) Xe Graphics", "intel", True),
+        ("Intel(R) Arc(TM) Graphics", "intel", True),       # Core Ultra iGPU
+        ("Intel(R) Arc(TM) A770 Graphics", "intel", False),
+        ("Intel(R) Arc(TM) B580 Graphics", "intel", False),
+        ("NVIDIA GeForce RTX 3060", "nvidia", False),
+    ],
+)
+def test_integrated_and_discrete_graphics_are_told_apart(name, vendor, integrated):
+    assert classify(name, vendor) is integrated
+
+
+def test_the_test_laptop_runs_2b_on_its_integrated_gpu():
+    """Ryzen 3 3250U, 5.9 GB usable, Radeon Vega 3 with 2 GB reserved.
+
+    Counting RAM alone said even 2b would not fit, yet 2b runs there with
+    1.1 GB of RAM to spare - its weights live in the graphics reserve.
+    """
+    rec = recommend(Hardware("Windows", "amd64", 4, 5.9, "igpu", 2.0, "AMD Radeon(TM) Graphics"))
+    assert rec.tier.model == "qwen3-vl:2b"
+    assert rec.fits is True
+    assert "integrated GPU" in rec.runs_on
+
+
+def test_a_small_reserve_adds_nothing():
+    """Intel iGPUs reserve ~128 MB; they must not push a machine up a size."""
+    plain = recommend(hw(8))
+    igpu = recommend(Hardware("Windows", "amd64", 8, 8, "igpu", 0.125, "Intel(R) UHD Graphics"))
+    assert igpu.tier == plain.tier
+
+
+def test_a_discrete_radeon_is_sized_by_its_own_memory():
+    rec = recommend(Hardware("Windows", "amd64", 12, 16, "gpu", 8.0, "AMD Radeon RX 6600"))
+    assert rec.tier.model == "qwen3-vl:8b"
+    assert rec.runs_on == "GPU (AMD Radeon RX 6600)"
+
+
+def test_the_installer_shows_cpu_ram_and_graphics():
+    lines = describe(Hardware("Windows", "amd64", 4, 5.9, "igpu", 2.0,
+                              "AMD Radeon(TM) Graphics", "AMD Ryzen 3 3250U"))
+    text = "\n".join(lines)
+    assert "AMD Ryzen 3 3250U" in text and "5.9 GB" in text
+    assert "AMD Radeon(TM) Graphics" in text and "integrated" in text
+    assert "none the model can use" in "\n".join(describe(hw(8)))
+
+
+def test_detect_finds_this_machines_graphics_if_any():
+    me = detect()
+    assert me.accelerator in (None, "apple", "nvidia", "gpu", "igpu")
+    assert me.cpu_name
+    if me.accelerator:
+        assert me.gpu_name
