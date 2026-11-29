@@ -349,7 +349,32 @@ def run_hud(cfg, args) -> int:
     return box["rc"]
 
 
+def ensure_streams() -> Path | None:
+    """Give a console-less process somewhere to write.
+
+    pythonw.exe - what a Windows sign-in shortcut runs, so no console window
+    opens - starts with sys.stdout and sys.stderr set to None. uvicorn's log
+    formatter calls sys.stdout.isatty() while the server is configured, so
+    glance died on launch with "Unable to configure formatter 'default'" and
+    install.cmd -Startup never got a running glance. Both streams go to
+    glance.log in the runtime directory instead. Returns that path, or None
+    when the streams were already there.
+    """
+    if sys.stdout is not None and sys.stderr is not None:
+        return None
+    from glance import singleton  # noqa: PLC0415
+
+    path = singleton.runtime_dir() / "glance.log"
+    stream = open(path, "a", encoding="utf-8", buffering=1)  # noqa: SIM115 - lives as long as the process
+    if sys.stdout is None:
+        sys.stdout = stream
+    if sys.stderr is None:
+        sys.stderr = stream
+    return path
+
+
 def main(argv: list[str] | None = None) -> int:
+    ensure_streams()
     args = parse_args(argv)
     setup_logging(args.verbose)
     load_dotenv()

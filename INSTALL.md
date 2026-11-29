@@ -306,7 +306,8 @@ combination, e.g. `<ctrl>+<shift>+1`.
 ```
 
 That puts a `glance` shortcut in `shell:startup`, running `pythonw.exe` so no
-console window opens. Delete the shortcut to undo. Ollama's own installer
+console window opens; with no console, glance writes what it would have
+printed to `%LOCALAPPDATA%\glance\glance.log`. Delete the shortcut to undo. Ollama's own installer
 already starts it at sign-in.
 
 ### How Windows differs
