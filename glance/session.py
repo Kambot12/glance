@@ -17,11 +17,13 @@ class SessionState:
     def history(self, mode: str) -> list[Exchange]:
         return list(self._history.get(mode, ()))
 
-    def record(self, mode: str, question: str, answer: str) -> None:
+    def record(
+        self, mode: str, question: str, answer: str, frame_ts: float | None = None
+    ) -> None:
         if self.max_exchanges == 0:
             return
         q = self._history.setdefault(mode, deque(maxlen=self.max_exchanges))
-        q.append(Exchange(question=question, answer=answer))
+        q.append(Exchange(question=question, answer=answer, frame_ts=frame_ts))
 
     def clear(self, mode: str | None = None) -> None:
         if mode is None:

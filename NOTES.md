@@ -243,6 +243,20 @@ their own `user_prompt` for this reason.
 A blank panel looks like a hang, and recording the empty turn teaches the
 model, through its own transcript, that saying nothing is acceptable here.
 
+### Keep the image where it was first sent, or every follow-up re-reads it
+
+A follow-up was built as `[history as text] -> [follow-up + image]`. The
+image moved from the capture's turn to the newest question, so the prompt
+never started the way the previous one had, and a local server re-processed
+the whole screenshot every time. On a CPU-only laptop that made a follow-up
+as slow as the capture itself: 2 min 29 s to answer "what is the error
+rate?". Now each Exchange records the `frame_ts` it was asked about and the
+image stays on that turn; a follow-up's prompt is byte-identical to the
+previous prompt plus its answer, llama-server reuses its KV cache, and the
+same follow-up took 2.5 s (16 new tokens processed). Cloud APIs with prompt
+caching benefit the same way. The JPEG has to be re-encoded identically for
+this to hold, which it is: same image, same quality.
+
 ---
 
 ## Process lifecycle

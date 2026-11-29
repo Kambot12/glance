@@ -337,7 +337,7 @@ class Orchestrator:
             )
             await self.hub.broadcast({"type": "end"})
             return
-        self.state.record(mode_name, question, answer)
+        self.state.record(mode_name, question, answer, frame_ts=frame.ts)
         # Count only: the response body never reaches a log line by default.
         log.info("stream complete (%d chunks, %d chars)", len(parts), len(answer))
         await self.hub.broadcast({"type": "end"})
