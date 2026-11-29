@@ -336,6 +336,83 @@ already starts it at sign-in.
   1024 px frames for that case. Close browser tabs before a capture; the
   model needs the RAM.
 
+## Without Ollama: llama.cpp's `llama-server`
+
+glance talks to any OpenAI-compatible `/v1` endpoint, and `llama-server` is
+one. It is worth it on a slow connection or a CPU-only PC: Ollama's Windows
+installer is ~2 GB, most of it GPU libraries such a machine never loads,
+while llama.cpp's CPU build is ~25 MB. The model is the same Qwen3-VL at
+the same quantization, so the answers are the same.
+
+1. From <https://github.com/ggml-org/llama.cpp/releases> take
+   `llama-<build>-bin-win-vulkan-x64.zip` if the PC has *any* GPU,
+   integrated AMD/Intel graphics included, otherwise
+   `llama-<build>-bin-win-cpu-x64.zip` (macOS: `brew install llama.cpp`,
+   which uses Metal). Unzip it. `llama-server --list-devices` shows what
+   the Vulkan build can use.
+2. From <https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF> take the
+   model and its vision projector (use the `4B` / `8B` repos for bigger
+   machines):
+   - `Qwen3VL-2B-Instruct-Q4_K_M.gguf` (1.1 GB)
+   - `mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf` (0.45 GB) - the part that sees
+     the image; without `--mmproj` the model is text-only
+3. Make it a key. By default llama-server accepts requests from **any web
+   page** you visit (no key, CORS `*`), so a page could quietly use your
+   model through `localhost`. Put a random key in a file, one line:
+
+   ```powershell
+   python -c "import secrets; print('sk-local-' + secrets.token_urlsafe(32))" |
+     Out-File -Encoding ascii api-key.txt
+   ```
+
+   (`Out-File -Encoding ascii`, not `>`: in Windows PowerShell 5.1 `>`
+   writes UTF-16, which llama-server reads as a different key.)
+
+   and the same value in glance's `.env` as `LLAMA_API_KEY=...`.
+4. Serve it:
+
+   ```powershell
+   llama-server -m Qwen3VL-2B-Instruct-Q4_K_M.gguf `
+     --mmproj mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf `
+     --host 127.0.0.1 --port 8080 --alias qwen3-vl:2b `
+     -ngl 99 -np 1 -c 6144 -fa on -ctk q8_0 -ctv q8_0 `
+     --api-key-file api-key.txt --cors-origins localhost --no-cors-credentials
+   ```
+
+   `-ngl 99` puts every layer on the GPU (leave it out for the CPU build).
+
+   `-np 1` keeps the whole context for one request (the default splits it
+   across slots); `-c 6144` fits a screenshot, the history and a full answer;
+   the 8-bit KV cache halves its memory. A browser cannot attach the key
+   without a CORS preflight, which `--cors-origins localhost` refuses.
+5. In `config.yaml`: `base_url: "http://127.0.0.1:8080/v1"`,
+   `model: "qwen3-vl:2b"` (matching `--alias`) and
+   `api_key_env: LLAMA_API_KEY` - the variable's name, never the key.
+
+`scripts/doctor.py` recognises it through `/v1/models`, sending the key, and
+says so if the key is refused. Nothing starts the server for you: run it
+before glance, or put a shortcut to it in `shell:startup`.
+
+**Use the integrated GPU even if it is weak.** Measured on a 2-core Ryzen 3
+3250U laptop (Radeon Vega 3, 8 GB of which 2 GB is reserved for graphics,
+5400 rpm HDD), same model, same 1024 px screenshot:
+
+| | CPU build | Vulkan build, `-ngl 99` |
+|---|---|---|
+| reading the screenshot | 5 tokens/s | 19 tokens/s |
+| writing the answer | 4 tokens/s | 11 tokens/s |
+| capture -> full answer | 5 min 14 s | **50 s** |
+| follow-up question | 2 min 29 s* | **2.5 s** |
+| loading the model | ~5 min | ~2 min |
+
+Most of the CPU build's time was not computing at all: with the model in
+system RAM the machine was swapping (~1,000 pages/s, disk 660% busy, CPU
+46%). On an integrated GPU the model lives in the memory already reserved
+for graphics, which otherwise sits idle.
+
+\* before follow-ups kept the screenshot where it was first sent; now the
+server reuses its cached prompt and processes only the new question.
+
 ---
 
 ## Distributing builds

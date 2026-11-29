@@ -170,6 +170,47 @@ def check_config(r: Report) -> None:
     return cfg
 
 
+def check_openai_compatible(r: Report, cfg, base: str) -> bool:
+    """llama.cpp's llama-server, LM Studio, vLLM: GET /v1/models, no tokens spent.
+
+    Returns False when nothing OpenAI-shaped answers, so the caller can say
+    the server is missing.
+    """
+    import json
+    import os
+    import urllib.error
+    import urllib.request
+
+    req = urllib.request.Request(base + "/models")
+    key_env = cfg.provider.api_key_env
+    if key_env and os.environ.get(key_env):
+        # A locked-down server (llama-server --api-key) refuses the probe
+        # without it, which would otherwise read as "no server".
+        req.add_header("Authorization", f"Bearer {os.environ[key_env]}")
+    try:
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            ids = [m.get("id") for m in json.load(resp).get("data", [])]
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            r.row(BAD, "model server reachable", f"{base} refused the API key ({e.code})",
+                  f"${key_env or 'api_key_env'} must hold the key the server was\n"
+                  "started with (llama-server --api-key / --api-key-file)")
+            return True
+        return False
+    except (urllib.error.URLError, OSError, ValueError, AttributeError):
+        return False
+    r.row(OK, "model server reachable", f"{base} (OpenAI-compatible)")
+    if cfg.provider.model in ids:
+        r.row(OK, f"model {cfg.provider.model}", "served")
+    else:
+        # llama-server serves one model under its file name unless started
+        # with --alias, and accepts any name in requests - so this warns.
+        r.row(WARN, f"model {cfg.provider.model}", f"server lists {', '.join(map(str, ids)) or 'none'}",
+              "fine for a single-model server like llama-server; or start it\n"
+              f"with --alias {cfg.provider.model} so the names match")
+    return True
+
+
 def check_endpoint(r: Report, cfg) -> None:
     if cfg is None:
         return
@@ -179,17 +220,22 @@ def check_endpoint(r: Report, cfg) -> None:
 
     base = cfg.provider.base_url.rstrip("/")
     root = base[: -len("/v1")] if base.endswith("/v1") else base
+    local = "127.0.0.1" in base or "localhost" in base
     try:
         with urllib.request.urlopen(root + "/api/tags", timeout=4) as resp:
             models = [m["name"] for m in json.load(resp).get("models", [])]
     except (urllib.error.URLError, OSError, ValueError):
-        if "127.0.0.1" in base or "localhost" in base:
+        if local and check_openai_compatible(r, cfg, base):
+            return
+        if local:
             # Local and silent: almost always Ollama not installed or not
             # started, and every capture would fail at the model step.
             r.row(BAD, "local model server", f"nothing answering at {root}",
-                  "install Ollama (Windows: winget install Ollama.Ollama,\n"
-                  "macOS: brew install ollama) and start it, then:\n"
-                  "python scripts/pick_model.py --apply --pull")
+                  "start your model server. Ollama: install it (Windows: winget\n"
+                  "install Ollama.Ollama, macOS: brew install ollama), then\n"
+                  "python scripts/pick_model.py --apply --pull.\n"
+                  "llama.cpp: start llama-server and point base_url at it\n"
+                  "(INSTALL.md, 'Without Ollama').")
             return
         # Not Ollama, or not reachable. A cloud endpoint is fine; just say so.
         r.row(WARN, "provider endpoint", f"{base} not probed",
@@ -244,6 +290,14 @@ def check_port(r: Report, cfg) -> None:
 def main() -> int:
     print(f"glance doctor - {platform.system()} "
           f"{platform.mac_ver()[0] or platform.version()} {platform.machine()}\n")
+    # main.py loads .env before reading the config; without the same here,
+    # every key kept in .env reads as "not set".
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(ROOT / ".env")
+    except ImportError:
+        pass  # reported as a missing import below
     r = Report()
     check_python(r)
     check_imports(r)

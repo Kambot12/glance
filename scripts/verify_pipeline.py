@@ -38,6 +38,25 @@ async def read_until_url(proc, timeout=25.0):
     raise TimeoutError("server never printed a session URL:\n" + "".join(lines))
 
 
+async def wait_for_port(port: int, timeout: float = 30.0) -> None:
+    """The banner prints before uvicorn is listening.
+
+    A fixed 0.6 s wait was enough on an M1 and refused the connection on a
+    2-core Windows laptop with the model server holding most of its RAM.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        try:
+            _, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.close()
+            return
+        except OSError:
+            if loop.time() > deadline:
+                raise
+            await asyncio.sleep(0.25)
+
+
 async def main() -> int:
     import argparse
 
@@ -71,7 +90,7 @@ async def main() -> int:
         url, token = await read_until_url(proc)
         ws_url = f"ws://127.0.0.1:{PORT}/ws"
         origin = f"http://127.0.0.1:{PORT}"
-        await asyncio.sleep(0.6)
+        await wait_for_port(PORT)
 
         # 1. a browser-shaped connection with the right token streams a response
         async with connect(
