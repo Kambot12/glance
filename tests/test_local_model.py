@@ -222,3 +222,21 @@ def test_setting_the_style_twice_is_a_no_op(tmp_path):
     before = (tmp_path / "config.yaml").read_text(encoding="utf-8")
     assert config_edit.set_solve_style(tmp_path, reason_first=True) == "already"
     assert (tmp_path / "config.yaml").read_text(encoding="utf-8") == before
+
+
+# --------------------------------------------------------------- progress ---
+def test_the_progress_line_says_how_far_how_fast_and_how_long():
+    line = lm.progress_line("weights", 465_000_000, 1_107_409_952, 1_300_000)
+    assert "42.0%" in line
+    assert "465 MB of 1.11 GB" in line
+    assert "1.3 MB/s" in line
+    assert "~8 min left" in line
+
+
+def test_the_progress_line_on_a_slow_link_says_hours():
+    line = lm.progress_line("weights", 100_000_000, 1_107_409_952, 80_000)  # 80 KB/s
+    assert "~3.5 h left" in line
+
+
+def test_a_finished_download_shows_no_time_left():
+    assert "left" not in lm.progress_line("vision", 445_053_216, 445_053_216, 2_000_000)

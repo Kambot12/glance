@@ -7,39 +7,83 @@ Runs on **macOS** (built on macOS 27.2, arm64) and **Windows 10 2004+ / 11**
 
 ## Install
 
-One command. It installs glance, checks the machine - CPU, RAM and graphics
-card, integrated graphics included - recommends the model that fits, shows
-every size and lets you pick (Enter takes the recommendation), downloads it,
-locks the model server to your machine, links the two, starts glance, and
-starts it again at every sign-in.
+The installer does everything: it sets up glance, checks your computer,
+recommends a model, downloads it, connects the two, and starts glance -
+which then starts by itself every time you sign in. Nothing leaves your
+computer: the model runs locally.
 
-**Windows 10 (2004+) / 11** - in PowerShell:
+### What you need
 
-```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/Kambot12/glance/main/scripts/install.ps1 | iex"
+| | Windows | macOS |
+|---|---|---|
+| System | Windows 10 (version 2004 or newer) or Windows 11 | macOS 14 or newer |
+| Also | nothing | [Homebrew](https://brew.sh) |
+| Disk | 2-21 GB, depending on the model you pick | same |
+| Time | 5-15 min on a normal connection; longer on a slow one | same |
+
+### Windows
+
+1. **Open PowerShell**: press the Windows key, type `PowerShell`, press Enter.
+2. **Paste this and press Enter**:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/Kambot12/glance/main/scripts/install.ps1 | iex"
+   ```
+
+   Prefer not to paste commands? Click the green **Code** button on this
+   page, then **Download ZIP**, unzip it somewhere permanent, and
+   double-click **`install.cmd`**. If Windows says *"Windows protected your
+   PC"*, click **More info**, then **Run anyway**.
+3. **Answer one question** - which model to use (see
+   [Choosing a model](#choosing-a-model)). **Press Enter** to take the
+   recommended one.
+4. **Wait for the downloads.** Each one shows its progress, speed and time
+   left. If your connection drops, it carries on where it stopped; if you
+   close the window, run the same command again and it resumes.
+5. **Done.** The glance panel appears at the top of the screen.
+
+### macOS
+
+1. Install [Homebrew](https://brew.sh) if you do not have it.
+2. **Open Terminal** and paste:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/Kambot12/glance/main/install.sh | bash
+   ```
+
+3. Answer the model question and wait for the downloads, as above. The
+   first time, macOS may offer to install "Command Line Tools": accept,
+   then run the command again when it finishes.
+4. macOS asks for **Screen Recording**, **Accessibility** and **Input
+   Monitoring**. Allow glance in each (System Settings -> Privacy &
+   Security), then quit glance from the menu bar and open it again.
+
+### Choosing a model
+
+Before it asks, the installer checks your computer and shows something like:
+
+```
+Your machine
+  CPU       AMD Ryzen 3 3250U with Radeon Graphics (4 threads)
+  RAM       5.9 GB usable
+  Graphics  AMD Radeon(TM) Graphics - integrated, 2.0 GB reserved from RAM
+  Model runs on  integrated GPU (AMD Radeon(TM) Graphics)
+
+Recommended: 2b
+  ...
+Available models (bigger is smarter, and slower):
+   ->  2b      1.6 GB  ~ 2.6 GB  fast on small machines; summaries and reading text, simple maths
+       4b      3.0 GB  ~ 4.2 GB  noticeably better at reasoning, maths and code
+                                  [too big for this machine - it would swap and crawl]
+       ...
+Which model? Type 2b, 4b, 8b or 30b, or press Enter for 2b
 ```
 
-or download the repo and double-click **`install.cmd`**. Hotkeys: Ctrl+Alt+1..4.
-
-**macOS** (needs [Homebrew](https://brew.sh)) - in Terminal:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Kambot12/glance/main/install.sh | bash
-```
-
-Hotkeys: ⌘⇧1..4. macOS then asks for Screen Recording, Accessibility and
-Input Monitoring - allow glance in each.
-
-### The model
-
-glance reads your screen with a local vision model (Qwen3-VL) run by
-llama.cpp. Pick the size at install time, or change it whenever you like:
-
-```bash
-python scripts/model.py list        # sizes, what fits this machine, what is installed
-python scripts/model.py use 4b      # switch (downloads it first if needed)
-python scripts/model.py status      # is the server up, which model, where the log is
-```
+It looks at the graphics card first - a dedicated NVIDIA, Radeon or Arc card
+is used by its own memory; integrated graphics by the memory reserved for
+them - then at the RAM. The recommended size is the biggest one that fits.
+You can pick a bigger one; it will warn you and ask before going ahead,
+because a model that does not fit swaps to disk and slows to a crawl.
 
 | Size | Download | RAM it wants | Good for |
 |---|---|---|---|
@@ -50,17 +94,67 @@ python scripts/model.py status      # is the server up, which model, where the l
 
 With `2b`, solve mode works the answer out *before* giving it: a model that
 small, told to lead with the answer, commits to a guess and only does the
-working afterwards. Installing or switching to a larger size puts the
-answer-first wording back; a solve prompt you have edited yourself is left
-alone.
+working afterwards. Switching to a larger size puts the answer-first
+wording back; a solve prompt you have edited yourself is left alone.
 
-(Use `.venv\Scripts\python` on Windows, `.venv/bin/python` on macOS, from the
-glance folder.) The server only listens on `127.0.0.1` and needs a key that
-the installer puts in glance's `.env`, so neither web pages nor other
-machines can use it. glance starts it on launch; it keeps the model loaded
-across glance restarts.
+### Using it
 
-Details, Ollama or a cloud model instead, and troubleshooting:
+| Windows | macOS | Does |
+|---|---|---|
+| **Ctrl+Alt+1** | **⌘⇧1** | summarize what is on screen |
+| **Ctrl+Alt+2** | **⌘⇧2** | solve the question on screen |
+| **Ctrl+Alt+3** | **⌘⇧3** | explain the code on screen |
+| **Ctrl+Alt+4** | **⌘⇧4** | read a dashboard or chart |
+| **Ctrl+Alt+0** | **⌘⇧0** | pause / resume |
+| **Ctrl+Alt+.** | **⌘⇧.** | show / hide the panel |
+
+Type a follow-up question in the panel to ask about the same screen. Right
+after you sign in, give the model a minute or two to load before the first
+capture.
+
+### Changing the model, updating, removing
+
+From the glance folder (`%LOCALAPPDATA%\Programs\glance` on Windows if you
+used the command; wherever you unzipped it otherwise; `~/glance` on macOS),
+with `.venv\Scripts\python` on Windows or `.venv/bin/python` on macOS:
+
+```bash
+python scripts/model.py list        # your machine, every size, what is installed
+python scripts/model.py use 4b      # switch to another size (downloads it if needed)
+python scripts/model.py status      # is the model running, which one, where the log is
+```
+
+- **Update glance:** run the install command again. Your settings and
+  downloaded models are kept.
+- **Remove glance:** `install.cmd -Uninstall` on Windows, `./install.sh
+  --uninstall` on macOS. It stops glance, removes the shortcuts, and asks
+  before deleting the downloaded models.
+
+### If something is wrong
+
+| What you see | What to do |
+|---|---|
+| A hotkey does nothing | Open `%LOCALAPPDATA%\glance\glance.log` (Windows): it lists each hotkey at start-up, and names any another program already uses. Change that one in `config.yaml`. |
+| The panel says the model failed, right after sign-in | It is still loading. Wait a minute and try again. |
+| Answers take minutes | The model is too big for the machine: `python scripts/model.py use 2b`. |
+| A download stopped | Run the install command again - it resumes. |
+| Anything else | `python scripts/doctor.py` checks every part and says how to fix what is wrong. |
+
+### What gets installed
+
+- **glance**, with its own Python, in the glance folder.
+- **llama.cpp** - the program that runs the model - and the **model** you
+  picked (Qwen3-VL, from Qwen's official downloads, checked against their
+  published checksums), in `%LOCALAPPDATA%\glance` or
+  `~/Library/Application Support/glance`.
+- **Shortcuts**: Start menu, desktop and sign-in on Windows; `glance.app`
+  and a login item on macOS.
+
+The model server only accepts connections from your own computer, and only
+with a key the installer generates and keeps in glance's `.env` - web pages
+and other machines cannot use it. glance starts it when glance starts.
+
+Details, Ollama or a cloud model instead, and deeper troubleshooting:
 [INSTALL.md](INSTALL.md).
 
 **Extending it, or debugging something strange?** See [NOTES.md](NOTES.md) —

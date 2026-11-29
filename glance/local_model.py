@@ -144,6 +144,25 @@ class Remote:
     sha256: str
 
 
+def _size(n: float) -> str:
+    return f"{n / 1e9:.2f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
+
+
+def _eta(seconds: float) -> str:
+    if seconds >= 3600:
+        return f"{seconds / 3600:.1f} h"
+    if seconds >= 90:
+        return f"{seconds / 60:.0f} min"
+    return f"{seconds:.0f} s"
+
+
+def progress_line(label: str, have: int, total: int, rate: float) -> str:
+    """'  weights:  42.0%  465 MB of 1.11 GB  1.3 MB/s  ~8 min left'"""
+    left = f"~{_eta((total - have) / rate)} left" if rate > 0 and have < total else ""
+    return (f"  {label}: {100 * have / total:5.1f}%  {_size(have)} of {_size(total)}"
+            f"  {rate / 1e6:.1f} MB/s  {left}")
+
+
 def download(remote: Remote, dest: Path, label: str, retries: int = 80) -> Path:
     """Fetch remote to dest, resuming after every dropped connection.
 
@@ -183,11 +202,12 @@ def download(remote: Remote, dest: Path, label: str, retries: int = 80) -> Path:
                         f.write(chunk)
                         have += len(chunk)
                         now = time.monotonic()
-                        if now - last >= 2 or have == remote.size:
+                        if now - last >= 1 or have == remote.size:
                             rate = (have - done0) / max(now - t0, 1e-6)
-                            pct = 100 * have / remote.size
-                            print(f"\r  {label}: {pct:5.1f}% of {remote.size / 1e9:.2f} GB"
-                                  f"  ({rate / 1e6:.1f} MB/s)   ", end="", flush=True)
+                            # \r rewrites the one line; the padding wipes a
+                            # longer previous one.
+                            print("\r" + progress_line(label, have, remote.size, rate).ljust(78),
+                                  end="", flush=True)
                             last = now
             print()
         except (urllib.error.URLError, OSError) as e:

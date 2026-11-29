@@ -53,7 +53,7 @@ if [ ! -f "$SELF_DIR/main.py" ]; then
     git clone --branch "$BRANCH" "https://github.com/$REPO" "$DEST"
   else
     mkdir -p "$DEST"
-    curl -fsSL --retry 5 "https://github.com/$REPO/archive/refs/heads/$BRANCH.tar.gz" \
+    curl -fL --retry 5 --progress-bar "https://github.com/$REPO/archive/refs/heads/$BRANCH.tar.gz" \
       | tar -xz -C "$DEST" --strip-components 1
   fi
   args=()

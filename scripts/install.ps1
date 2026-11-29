@@ -24,6 +24,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # PowerShell 5.1's progress bar makes downloads crawl
+# GitHub only speaks TLS 1.2+; older .NET defaults can still offer TLS 1.0.
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $Repo = 'Kambot12/glance'
 $Branch = if ($env:GLANCE_BRANCH) { $env:GLANCE_BRANCH } else { 'main' }
 
@@ -41,6 +43,64 @@ function Invoke-Retry([scriptblock]$Block, [int]$Tries = 6) {
     return $false
 }
 
+function Format-Size([double]$n) {
+    if ($n -ge 1e9) { '{0:n2} GB' -f ($n / 1e9) } elseif ($n -ge 1e6) { '{0:n0} MB' -f ($n / 1e6) } else { '{0:n0} KB' -f ($n / 1e3) }
+}
+
+function Save-Url([string]$Url, [string]$Out, [string]$Label, [int]$Tries = 30) {
+    # Downloads with a live progress line and resumes after a dropped
+    # connection, like the model downloads do. Invoke-WebRequest showed
+    # nothing for minutes on a slow link, which reads as a hang.
+    for ($attempt = 1; $attempt -le $Tries; $attempt++) {
+        $have = if (Test-Path $Out) { (Get-Item $Out).Length } else { 0 }
+        $resp = $null; $in = $null; $fs = $null
+        try {
+            $req = [System.Net.HttpWebRequest]::Create($Url)
+            $req.UserAgent = 'glance-installer'
+            $req.Timeout = 60000
+            $req.ReadWriteTimeout = 60000
+            if ($have -gt 0) { $req.AddRange([long]$have) }
+            $resp = $req.GetResponse()
+            if ($have -gt 0 -and [int]$resp.StatusCode -ne 206) { $have = 0 }  # range ignored
+            $total = if ($resp.ContentLength -ge 0) { $resp.ContentLength + $have } else { -1 }
+            $mode = if ($have -gt 0) { [System.IO.FileMode]::Append } else { [System.IO.FileMode]::Create }
+            $fs = [System.IO.File]::Open($Out, $mode)
+            $in = $resp.GetResponseStream()
+            $buf = New-Object byte[] (1MB)
+            $t0 = Get-Date; $start = $have; $last = [datetime]::MinValue
+            while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+                $fs.Write($buf, 0, $n)
+                $have += $n
+                $now = Get-Date
+                if (($now - $last).TotalSeconds -ge 1) {
+                    $rate = ($have - $start) / [math]::Max(($now - $t0).TotalSeconds, 0.001)
+                    $line = if ($total -gt 0) {
+                        $left = if ($rate -gt 0) { [math]::Ceiling(($total - $have) / $rate) } else { 0 }
+                        '  {0}: {1,5:n1}%  {2} of {3}  {4:n1} MB/s  ~{5}s left' -f $Label, (100 * $have / $total), (Format-Size $have), (Format-Size $total), ($rate / 1e6), $left
+                    } else {
+                        '  {0}: {1}  {2:n1} MB/s' -f $Label, (Format-Size $have), ($rate / 1e6)
+                    }
+                    Write-Host -NoNewline ("`r" + $line.PadRight(78))
+                    $last = $now
+                }
+            }
+            Write-Host ("`r  {0}: done, {1}" -f $Label, (Format-Size $have)).PadRight(79)
+            return
+        } catch {
+            if ($_.Exception.InnerException.Response.StatusCode -eq 416) { Write-Host ''; return }  # already complete
+            Write-Host ''
+            if ($attempt -eq $Tries) { throw "could not download $Url ($($_.Exception.Message))" }
+            $wait = [math]::Min(30, 2 * $attempt)
+            Warn "$Label`: connection dropped; resuming in ${wait}s [$attempt/$Tries]"
+            Start-Sleep -Seconds $wait
+        } finally {
+            if ($fs) { $fs.Close() }
+            if ($in) { $in.Close() }
+            if ($resp) { $resp.Close() }
+        }
+    }
+}
+
 # --- 0. Get the code, when run straight from the web -------------------------
 $here = if ($PSScriptRoot) { Split-Path -Parent $PSScriptRoot } else { $null }
 if (-not $here -or -not (Test-Path (Join-Path $here 'main.py'))) {
@@ -49,10 +109,7 @@ if (-not $here -or -not (Test-Path (Join-Path $here 'main.py'))) {
     $tmp = Join-Path $env:TEMP "glance-$([guid]::NewGuid().ToString('N'))"
     New-Item -ItemType Directory -Force $tmp | Out-Null
     $zip = Join-Path $tmp 'glance.zip'
-    $url = "https://github.com/$Repo/archive/refs/heads/$Branch.zip"
-    if (-not (Invoke-Retry { Invoke-WebRequest -UseBasicParsing $url -OutFile $zip })) {
-        throw "could not download $url"
-    }
+    Save-Url "https://github.com/$Repo/archive/refs/heads/$Branch.zip" $zip 'glance'
     Expand-Archive $zip -DestinationPath $tmp -Force
     $src = Get-ChildItem $tmp -Directory | Select-Object -First 1
     New-Item -ItemType Directory -Force $dest | Out-Null
@@ -103,10 +160,18 @@ function Install-UvDirect {
     $rel = Invoke-RestMethod -UseBasicParsing 'https://api.github.com/repos/astral-sh/uv/releases/latest'
     $asset = $rel.assets | Where-Object { $_.name -eq 'uv-x86_64-pc-windows-msvc.zip' }
     $sumUrl = ($rel.assets | Where-Object { $_.name -eq 'uv-x86_64-pc-windows-msvc.zip.sha256' }).browser_download_url
-    $tmp = Join-Path $env:TEMP 'uv-install.zip'
-    if (-not (Invoke-Retry { Invoke-WebRequest -UseBasicParsing $asset.browser_download_url -OutFile $tmp })) { throw 'could not download uv' }
-    $want = ((Invoke-WebRequest -UseBasicParsing $sumUrl).Content -split '\s+')[0]
-    if ((Get-FileHash $tmp -Algorithm SHA256).Hash -ne $want.ToUpper()) { throw 'uv download failed its checksum' }
+    # Named by version, so a partial download resumes and an old one is never reused.
+    $tmp = Join-Path $env:TEMP "uv-$($rel.tag_name)-x86_64-pc-windows-msvc.zip"
+    Save-Url $asset.browser_download_url $tmp 'uv'
+    # PowerShell 5.1 returns an octet-stream body as byte[], not text: split
+    # as-is it yields "50" (the byte for '2'), and every checksum "failed".
+    $body = (Invoke-WebRequest -UseBasicParsing $sumUrl).Content
+    if ($body -is [byte[]]) { $body = [System.Text.Encoding]::ASCII.GetString($body) }
+    $want = ($body.Trim() -split '\s+')[0]
+    if ((Get-FileHash $tmp -Algorithm SHA256).Hash -ne $want.ToUpper()) {
+        Remove-Item $tmp -Force
+        throw 'the uv download failed its checksum and was deleted; run the installer again'
+    }
     $bin = "$env:USERPROFILE\.local\bin"
     New-Item -ItemType Directory -Force $bin | Out-Null
     Expand-Archive $tmp -DestinationPath $bin -Force
