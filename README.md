@@ -107,6 +107,7 @@ wording back; a solve prompt you have edited yourself is left alone.
 | **Ctrl+Alt+4** | **⌘⇧4** | read a dashboard or chart |
 | **Ctrl+Alt+0** | **⌘⇧0** | pause / resume |
 | **Ctrl+Alt+.** | **⌘⇧.** | show / hide the panel |
+| **Ctrl+Alt+,** | **⌘⇧,** | click-through: clicks pass through the panel to the window underneath; press again to turn it off |
 
 Type a follow-up question in the panel to ask about the same screen. Right
 after you sign in, give the model a minute or two to load before the first

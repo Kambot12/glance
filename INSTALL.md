@@ -193,6 +193,7 @@ start it again** after changing anything.
 | **⌘⇧4** | read a dashboard or chart |
 | **⌘⇧0** | pause / resume |
 | **⌘⇧.** | show / hide the panel |
+| **⌘⇧,** | click-through on / off |
 
 All of them are `config.yaml`; the modes are just a name, a hotkey and a
 system prompt, so adding your own is three lines.
@@ -295,6 +296,7 @@ eye icon in the system tray (Show/Hide, modes, Quit).
 | **Ctrl+Alt+4** | read a dashboard or chart |
 | **Ctrl+Alt+0** | pause / resume |
 | **Ctrl+Alt+.** | show / hide the panel |
+| **Ctrl+Alt+,** | click-through on / off |
 
 These are the same `config.yaml` entries as on a Mac. The file writes them
 Mac-style (`<cmd>+<shift>+1`) and glance reads `<cmd>+<shift>` as

@@ -106,12 +106,14 @@ class HotkeyListener:
         }
         mapping[self.cfg.pause_hotkey] = self._make(Event(kind="pause"))
         mapping[self.cfg.hud.toggle_hotkey] = self._make(Event(kind="panel"))
+        mapping[self.cfg.hud.clickthrough_hotkey] = self._make(Event(kind="clickthrough"))
         return mapping
 
     def _labels(self) -> dict[str, str]:
         labels = {m.hotkey: m.name for m in self.cfg.modes}
         labels[self.cfg.pause_hotkey] = "pause/resume"
         labels[self.cfg.hud.toggle_hotkey] = "show/hide panel"
+        labels[self.cfg.hud.clickthrough_hotkey] = "click-through on/off"
         return labels
 
     def _start_windows(self) -> bool:
@@ -169,10 +171,8 @@ class HotkeyListener:
             self._listener = None
             return False
 
-        for m in self.cfg.modes:
-            log.info("hotkey %s -> %s", m.hotkey, m.name)
-        log.info("hotkey %s -> pause/resume", self.cfg.pause_hotkey)
-        log.info("hotkey %s -> show/hide panel", self.cfg.hud.toggle_hotkey)
+        for combo, label in self._labels().items():
+            log.info("hotkey %s -> %s", combo, label)
         return True
 
     def _live_within(self, grace_s: float) -> bool:

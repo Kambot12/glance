@@ -211,11 +211,15 @@ class Hud(QWidget):
         toggle_hotkey: str = "",
         hide_from_recording: bool = True,
         hold_after_answer_s: float = 8.0,
+        clickthrough_hotkey: str = "",
     ):
         super().__init__()
         self._submit = submit
         self._modes = list(modes)
         self._toggle_hotkey = toggle_hotkey
+        self._clickthrough_hotkey = clickthrough_hotkey
+        #: Clicks pass through the panel to whatever is underneath.
+        self.click_through = False
         self._hide_from_recording = hide_from_recording
         self._hold_s = hold_after_answer_s
         # An answer that finished while the panel was hidden has never been
@@ -260,6 +264,7 @@ class Hud(QWidget):
         head = QHBoxLayout()
         title = QLabel("GLANCE", objectName="title")
         title.setFont(QFont(title.font().family(), 11))
+        self.title = title
         self.status = QLabel("ready", objectName="status")
         close = QPushButton("×", objectName="close")
         close.setFixedWidth(26)
@@ -421,6 +426,42 @@ class Hud(QWidget):
         self._top_timer.timeout.connect(self._reassert_on_top)
         self._top_timer.start(int(interval_s * 1000))
 
+    def set_click_through(self, on: bool) -> bool:
+        """Let mouse clicks pass through the panel to what is underneath.
+
+        Done on the native window, never with Qt's WindowTransparentForInput:
+        changing a Qt window flag recreates the native window, and on Windows
+        the new one would lack WDA_EXCLUDEFROMCAPTURE - the panel would flash
+        into screen shares - until it was re-applied. Returns the new state.
+        """
+        on = bool(on)
+        applied = False
+        if IS_MAC:
+            nswindow = getattr(self, "_nswindow", None)
+            if nswindow is not None:
+                try:
+                    nswindow.setIgnoresMouseEvents_(on)
+                    applied = True
+                except Exception as e:  # noqa: BLE001
+                    log.warning("could not set click-through: %s: %s", type(e).__name__, e)
+        else:
+            from glance import platform_win  # noqa: PLC0415
+
+            if platform_win.IS_WINDOWS and self._hwnd:
+                applied = platform_win.set_click_through(self._hwnd, on)
+        if not applied:
+            log.warning("click-through is not available for this window")
+            return self.click_through
+        self.click_through = on
+        self.title.setText("GLANCE · click-through" if on else "GLANCE")
+        if on:
+            # The pointer can no longer reach the panel, so a hover that was
+            # in progress would otherwise keep it solid indefinitely.
+            self._hovered = False
+            self._refresh_opacity()
+        log.info("click-through %s", "on" if on else "off")
+        return on
+
     def toggle_visible(self) -> bool:
         """Show or hide the panel. Returns the new visibility."""
         if self._want_visible and self.isVisible():
@@ -447,7 +488,10 @@ class Hud(QWidget):
         """Called on the GUI thread via Bridge.payload."""
         kind = msg.get("type")
         if kind == "panel":
-            self.toggle_visible()
+            if msg.get("action") == "clickthrough":
+                self.set_click_through(not self.click_through)
+            else:
+                self.toggle_visible()
             return
         if kind == "start":
             self._streaming = True
@@ -508,6 +552,14 @@ class Hud(QWidget):
             m.addAction(f"Hide panel{shortcut}", self._hide_by_request)
         else:
             m.addAction(f"Show panel{shortcut}", self.reveal)
+        # The tray copy of this menu is the way out of click-through by
+        # mouse: the panel itself no longer receives the right-click.
+        ct = f"\t{_pretty(self._clickthrough_hotkey)}" if self._clickthrough_hotkey else ""
+        act = QAction(f"Click-through{ct}", m)
+        act.setCheckable(True)
+        act.setChecked(self.click_through)
+        act.triggered.connect(lambda on: self.set_click_through(bool(on)))
+        m.addAction(act)
         m.addSeparator()
         for name, hotkey in self._modes:
             act = QAction(f"{name.replace('_', ' ')}\t{_pretty(hotkey)}", m)
@@ -555,6 +607,10 @@ class Hud(QWidget):
         if new_id and new_id != self.window_id:
             log.info("hud window id changed %s -> %s", self.window_id, new_id)
             self.window_id = new_id
+        if self.click_through:  # a rebuilt NSWindow takes clicks again
+            nswindow = getattr(self, "_nswindow", None)
+            if nswindow is not None:
+                nswindow.setIgnoresMouseEvents_(True)
 
     # ----------------------------------------------------------- dragging --
     def mousePressEvent(self, e) -> None:
@@ -652,6 +708,10 @@ class Hud(QWidget):
             )
         else:
             log.warning("panel will appear in captures")
+        if self.click_through:  # a recreated window starts clickable again
+            from glance.platform_win import set_click_through  # noqa: PLC0415
+
+            set_click_through(hwnd, True)
 
 
 def _tray_icon() -> QIcon:

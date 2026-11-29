@@ -153,6 +153,7 @@ echo
 printf '\033[32m%s\033[0m\n' "glance is running - the panel is at the top of the screen."
 echo "  Cmd+Shift+1 summarize   Cmd+Shift+2 solve   Cmd+Shift+3 explain code"
 echo "  Cmd+Shift+4 dashboard   Cmd+Shift+0 pause   Cmd+Shift+. show/hide panel"
+echo "  Cmd+Shift+, click-through (clicks go to the window underneath)"
 echo
 echo "macOS will ask for Screen Recording, Accessibility and Input Monitoring:"
 echo "allow glance in each, then quit it from the menu bar and open it again."

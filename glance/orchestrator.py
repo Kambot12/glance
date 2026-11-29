@@ -132,6 +132,13 @@ class Orchestrator:
             await self.hub.broadcast({"type": "panel", "action": "toggle"})
             return
 
+        if event.kind == "clickthrough":
+            # A view control too, and the only way back out of click-through,
+            # so it must work while paused as well.
+            log.info("panel click-through toggle (%s)", event.origin)
+            await self.hub.broadcast({"type": "panel", "action": "clickthrough"})
+            return
+
         if self.state.paused and event.kind != "followup":
             log.info("ignoring %s while paused", event.kind)
             await self.hub.broadcast(

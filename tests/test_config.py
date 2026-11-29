@@ -203,3 +203,11 @@ def test_example_config_has_no_shell_reserved_hotkeys_on_windows(monkeypatch):
     cfg = load_config("config.example.yaml")
     keys = [m.hotkey for m in cfg.modes] + [cfg.pause_hotkey, cfg.hud.toggle_hotkey]
     assert not [k for k in keys if "<cmd>" in k]
+
+
+def test_click_through_hotkey_defaults_and_cannot_collide(monkeypatch):
+    monkeypatch.setattr("glance.config.IS_WINDOWS", True)
+    assert AppConfig.model_validate(MINIMAL).hud.clickthrough_hotkey == "<ctrl>+<alt>+,"
+    raw = dict(MINIMAL, hud={"clickthrough_hotkey": "<cmd>+<shift>+."})  # = panel toggle
+    with pytest.raises(Exception, match="hotkey bound more than once"):
+        AppConfig.model_validate(raw)

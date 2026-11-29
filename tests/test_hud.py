@@ -346,3 +346,53 @@ def test_keep_on_top_can_be_disabled_entirely(hud):
     assert hud._top_timer is None
     hud._hide_by_request()      # must not raise with no timer
     hud.reveal()
+
+
+# --------------------------------------------------------- click-through ---
+@pytest.fixture
+def native(monkeypatch, hud):
+    """Pretend the panel has a native window, and record what was asked of it."""
+    from glance import hud as hud_mod
+    from glance import platform_win
+
+    calls = []
+    monkeypatch.setattr(hud_mod, "IS_MAC", False)
+    monkeypatch.setattr(platform_win, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_win, "set_click_through",
+                        lambda hwnd, on: calls.append((hwnd, on)) or True)
+    hud._hwnd = 4242
+    return calls
+
+
+def test_click_through_toggles_on_the_existing_native_window(hud, native):
+    hud.on_payload({"type": "panel", "action": "clickthrough"})
+    assert hud.click_through is True
+    assert native == [(4242, True)]  # the same HWND - no window recreated
+    assert "click-through" in hud.title.text()
+
+    hud.on_payload({"type": "panel", "action": "clickthrough"})
+    assert hud.click_through is False
+    assert native[-1] == (4242, False)
+    assert hud.title.text() == "GLANCE"
+
+
+def test_the_plain_panel_toggle_does_not_touch_click_through(hud, native):
+    hud.on_payload({"type": "panel", "action": "toggle"})
+    assert native == [] and hud.click_through is False
+
+
+def test_the_tray_menu_offers_the_way_back_out(hud, native):
+    hud.set_click_through(True)
+    act = next(a for a in hud._menu().actions() if a.text().startswith("Click-through"))
+    assert act.isCheckable() and act.isChecked()
+    act.trigger()
+    assert hud.click_through is False
+
+
+def test_click_through_stays_off_when_the_window_cannot_do_it(hud, monkeypatch):
+    from glance import hud as hud_mod
+
+    monkeypatch.setattr(hud_mod, "IS_MAC", False)
+    hud._hwnd = None  # no native window to apply it to
+    assert hud.set_click_through(True) is False
+    assert hud.click_through is False
