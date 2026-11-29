@@ -257,6 +257,7 @@ Write-Host ""
 Write-Host "glance is running - the panel is at the top of the screen." -ForegroundColor Green
 Write-Host "  Ctrl+Alt+1 summarize   Ctrl+Alt+2 solve   Ctrl+Alt+3 explain code"
 Write-Host "  Ctrl+Alt+4 dashboard   Ctrl+Alt+0 pause   Ctrl+Alt+. show/hide panel"
+Write-Host "  Ctrl+Alt+, click-through (clicks go to the window underneath)"
 Write-Host ""
 Write-Host "Models:  .venv\Scripts\python scripts\model.py list | use 8b | status"
 Write-Host "Logs:    $env:LOCALAPPDATA\glance"

@@ -53,7 +53,7 @@ class Block:
 
 Verdict = Allow | Block
 
-EventKind = Literal["mode", "pause", "followup", "watch", "panel"]
+EventKind = Literal["mode", "pause", "followup", "watch", "panel", "clickthrough"]
 
 
 @dataclass

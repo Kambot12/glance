@@ -319,3 +319,12 @@ async def test_the_orchestrator_records_which_frame_was_asked_about(tmp_path):
     await orch._active
     ts = orch.state.last_frame.ts
     assert [ex.frame_ts for ex in orch.state.history("summarize")] == [ts, ts]
+
+
+async def test_click_through_toggles_even_while_paused(tmp_path):
+    """It is the only way back out of click-through, so pause must not block it."""
+    orch, hub = build(tmp_path)
+    await orch._dispatch(Event(kind="pause"))
+    hub.events.clear()
+    await orch._dispatch(Event(kind="clickthrough"))
+    assert hub.events == [{"type": "panel", "action": "clickthrough"}]

@@ -107,6 +107,7 @@ def test_registered_mapping_covers_modes_pause_and_panel_toggle(cfg, monkeypatch
         cfg.modes[0].hotkey,  # <cmd>+<shift>+1, or <ctrl>+<alt>+1 on Windows
         cfg.pause_hotkey,
         cfg.hud.toggle_hotkey,
+        cfg.hud.clickthrough_hotkey,
     }
     listener.stop()
 
@@ -294,14 +295,16 @@ def test_the_listener_uses_register_hotkey_on_windows():
     cfg = AppConfig(
         modes=[ModeConfig(name="summarize", hotkey="<ctrl>+<alt>+<shift>+q", system_prompt="s")],
         pause_hotkey="<ctrl>+<alt>+<shift>+w",
-        hud=HudConfig(toggle_hotkey="<ctrl>+<alt>+<shift>+e"),
+        hud=HudConfig(toggle_hotkey="<ctrl>+<alt>+<shift>+e",
+                      clickthrough_hotkey="<ctrl>+<alt>+<shift>+r"),
     )
     listener = hk.HotkeyListener(cfg, lambda ev: None)
     assert listener.start() is True
     try:
         assert isinstance(listener._listener, hw.WinHotkeys)
         assert set(listener._listener.registered) == {
-            "<ctrl>+<alt>+<shift>+q", "<ctrl>+<alt>+<shift>+w", "<ctrl>+<alt>+<shift>+e",
+            "<ctrl>+<alt>+<shift>+q", "<ctrl>+<alt>+<shift>+w",
+            "<ctrl>+<alt>+<shift>+e", "<ctrl>+<alt>+<shift>+r",
         }
     finally:
         listener.stop()

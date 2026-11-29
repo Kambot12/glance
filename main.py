@@ -231,6 +231,7 @@ def run_hud(cfg, args) -> int:
         toggle_hotkey=cfg.hud.toggle_hotkey,
         hide_from_recording=cfg.hud.hide_from_screen_recording,
         hold_after_answer_s=cfg.hud.hold_after_answer_s,
+        clickthrough_hotkey=cfg.hud.clickthrough_hotkey,
     )
     bridge = Bridge()
     bridge.payload.connect(hud.on_payload)

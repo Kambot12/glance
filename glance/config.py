@@ -157,6 +157,10 @@ class HudConfig(Strict):
     opacity_active: float = Field(default=0.97, ge=0.05, le=1.0)
     # Show/hide the panel without touching the mouse.
     toggle_hotkey: str = Field(default="<cmd>+<shift>+.", validate_default=True)
+    # Let clicks pass through the panel to whatever is underneath, and back.
+    # While it is on the panel cannot be clicked or typed into - this hotkey
+    # (or the menu-bar / tray item) is the way out.
+    clickthrough_hotkey: str = Field(default="<cmd>+<shift>+,", validate_default=True)
     # How long the panel stays readable after an answer finishes, in seconds.
     # Without this it drops straight back to the resting opacity the moment
     # the stream ends, so a finished answer is sitting there at 28% and reads
@@ -179,7 +183,7 @@ class HudConfig(Strict):
     # end up above it and stay there until the panel is recreated.
     keep_on_top_s: float = Field(default=2.0, ge=0.0, le=60.0)
 
-    @field_validator("toggle_hotkey")
+    @field_validator("toggle_hotkey", "clickthrough_hotkey")
     @classmethod
     def _hotkey_shape(cls, v: str) -> str:
         return _check_hotkey(v)
@@ -226,6 +230,7 @@ class AppConfig(Strict):
         keys = [m.hotkey for m in self.modes] + [
             self.pause_hotkey,
             self.hud.toggle_hotkey,
+            self.hud.clickthrough_hotkey,
         ]
         if len(set(keys)) != len(keys):
             dupes = {k for k in keys if keys.count(k) > 1}

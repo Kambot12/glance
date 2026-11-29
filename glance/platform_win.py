@@ -51,6 +51,13 @@ HWND_TOPMOST = -1
 SWP_NOMOVE = 0x0002
 SWP_NOSIZE = 0x0001
 SWP_NOACTIVATE = 0x0010
+SWP_NOZORDER = 0x0004
+SWP_FRAMECHANGED = 0x0020
+
+#: Extended window styles for click-through.
+GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_LAYERED = 0x00080000
 
 
 #: OpenProcess access right that works on other users' and elevated processes.
@@ -80,6 +87,11 @@ def _user32():
     u.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.POINTER(w.DWORD)]
     u.GetWindowThreadProcessId.restype = w.DWORD
     u.EnumWindows.argtypes = [_ENUM_PROC(), w.LPARAM]
+    # LONG_PTR-sized on 64-bit; the non-Ptr variants would truncate it.
+    u.GetWindowLongPtrW.argtypes = [w.HWND, ctypes.c_int]
+    u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+    u.SetWindowLongPtrW.argtypes = [w.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    u.SetWindowLongPtrW.restype = ctypes.c_ssize_t
     return u
 
 
@@ -308,6 +320,29 @@ def exclude_from_capture(hwnd: int) -> bool:
         log.warning("could not exclude the panel from capture: %s: %s",
                     type(e).__name__, e)
         return False
+
+
+def set_click_through(hwnd: int, on: bool) -> bool:
+    """Let mouse clicks pass through the window to whatever is underneath.
+
+    WS_EX_TRANSPARENT on a layered window makes it invisible to hit-testing.
+    It is set on the existing HWND rather than through Qt's
+    WindowTransparentForInput flag, because changing a Qt window flag
+    destroys and recreates the native window - and the new HWND would not
+    have WDA_EXCLUDEFROMCAPTURE until it was re-applied, so the panel would
+    flash into any screen share in between. WS_EX_LAYERED is only ever
+    added: Qt's translucent background needs it.
+    """
+    if not IS_WINDOWS:
+        return False
+    u = _user32()
+    style = u.GetWindowLongPtrW(int(hwnd), GWL_EXSTYLE)
+    new = (style | WS_EX_TRANSPARENT | WS_EX_LAYERED) if on else (style & ~WS_EX_TRANSPARENT)
+    if new != style:
+        u.SetWindowLongPtrW(int(hwnd), GWL_EXSTYLE, new)
+        u.SetWindowPos(int(hwnd), 0, 0, 0, 0, 0,
+                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
+    return bool(u.GetWindowLongPtrW(int(hwnd), GWL_EXSTYLE) & WS_EX_TRANSPARENT) == on
 
 
 def set_topmost(hwnd: int) -> bool:
