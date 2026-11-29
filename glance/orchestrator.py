@@ -155,6 +155,10 @@ class Orchestrator:
 
         if event.kind == "mode":
             mode = event.mode or self.cfg.modes[0].name
+            # Logged on arrival, not only once the capture is taken: a second
+            # press during a capture cancels the first, which otherwise left
+            # no trace at all - indistinguishable from a key that never fired.
+            log.info("%s %s pressed", event.origin, mode)
             await self._cancel_active()  # a manual press always runs
             await self._start(
                 self._run_capture(mode, watch=False, origin=event.origin)

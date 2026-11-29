@@ -146,7 +146,8 @@ python scripts/model.py status      # is the model running, which one, where the
 
 | What you see | What to do |
 |---|---|
-| A hotkey does nothing | Open `%LOCALAPPDATA%\glance\glance.log` (Windows): it lists each hotkey at start-up, and names any another program already uses. Change that one in `config.yaml`. |
+| A hotkey does nothing | Is glance paused? Press Ctrl+Alt+0 (⌘⇧0) once. Otherwise open `%LOCALAPPDATA%\glance\glance.log` (Windows): it lists each hotkey at start-up, names any another program already uses, and logs every press as `hotkey <mode> pressed`. Change a taken one in `config.yaml`. |
+| One hotkey never works, the others do, and the log shows no press for it | Your keyboard cannot send that combination. Many laptop keyboards cannot register certain three-key chords - one Lenovo V14 never sends `2` while the left Ctrl is held, so Ctrl+Alt+2 is impossible there while Ctrl+Alt+1 works. Give that mode another key in `config.yaml`, for example `hotkey: "<ctrl>+<alt>+5"`, and restart glance. |
 | The panel says the model failed, right after sign-in | It is still loading. Wait a minute and try again. |
 | Answers take minutes | The model is too big for the machine: `python scripts/model.py use 2b`. |
 | A download stopped | Run the install command again - it resumes. |

@@ -242,6 +242,22 @@ chords through `keybd_event` - the first hotkey test here that does not
 need a human. And unlike the hook it consumes the keystroke: the focused
 application (or web page) no longer receives Ctrl+Alt+<n> at all.
 
+### Some chords never leave the keyboard
+
+On the Lenovo V14 test laptop Ctrl+Alt+2 never fired while Ctrl+Alt+1, 3
+and 4 did - and an injected Ctrl+Alt+2 worked. A raw key monitor settled
+it: with the left Ctrl held, pressing 2 produced *no event at all*; 2 alone
+and Alt+2 arrived. The keyboard matrix cannot report that chord (key
+jamming), so nothing in Windows, and nothing glance does, can see it.
+
+What makes this findable rather than a mystery: the orchestrator logs
+`hotkey <mode> pressed` the moment a press arrives (it used to log only
+after the capture, so a press cancelled by a quicker second one left no
+trace either), and an injected press tells software from keyboard. The fix
+is a different chord in config.yaml; test candidates by registering them
+with `WinHotkeys` and pressing each - Ctrl+Alt+5 and Ctrl+Alt+Q fired on
+that keyboard, Ctrl+Alt+S did not.
+
 ---
 
 ## Model and conversation
