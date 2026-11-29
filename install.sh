@@ -6,13 +6,15 @@
 #
 # From a clone:
 #   ./install.sh [--model 2b|4b|8b|30b] [--no-login] [--yes]
+#   ./install.sh --update       get the latest glance, keep model and settings
 #   ./install.sh --uninstall
 #
 # It installs Python (through uv) and glance's dependencies, llama.cpp and the
 # vision model you pick, locks the model server to this Mac with an API key,
 # links glance to it, builds glance.app, starts it at login, and opens it.
 # Safe to re-run: every step checks first, and an interrupted download
-# resumes where it stopped.
+# resumes where it stopped. Re-running on an existing install keeps the
+# model in use unless you choose another.
 set -euo pipefail
 
 REPO="Kambot12/glance"
@@ -20,12 +22,14 @@ BRANCH="${GLANCE_BRANCH:-main}"
 MODEL=""
 LOGIN=1
 YES=0
+UPDATE=0
 UNINSTALL=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL="${2:-}"; shift ;;
     --no-login) LOGIN=0 ;;
     --yes|-y) YES=1 ;;
+    --update) UPDATE=1 ;;
     --uninstall) UNINSTALL=1 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -66,6 +70,23 @@ fi
 cd "$SELF_DIR"
 PY=.venv/bin/python
 
+# --- Update: fetch the latest code, then run the new installer unattended ----
+if [ "$UPDATE" -eq 1 ]; then
+  if [ -d .git ] && command -v git >/dev/null 2>&1; then
+    say "updating glance with git pull"
+    git pull --ff-only || { echo "git pull failed - commit or stash local changes, then run --update again" >&2; exit 1; }
+  else
+    say "downloading the latest glance ($BRANCH)"
+    # config.yaml, .env, .venv and the models are not in the archive, so they stay.
+    curl -fL --retry 5 --progress-bar "https://github.com/$REPO/archive/refs/heads/$BRANCH.tar.gz" \
+      | tar -xz -C "$SELF_DIR" --strip-components 1
+  fi
+  args=(--yes)
+  [ "$LOGIN" -eq 0 ] && args+=(--no-login)
+  [ -n "$MODEL" ] && args+=(--model "$MODEL")
+  exec bash "$SELF_DIR/install.sh" "${args[@]}"
+fi
+
 # --- Uninstall ----------------------------------------------------------------
 if [ "$UNINSTALL" -eq 1 ]; then
   say "stopping glance and its model server"
@@ -99,14 +120,19 @@ done
 
 # --- 3. The model --------------------------------------------------------------
 # Check the machine (CPU, RAM, graphics), recommend a size, show them all,
-# and let the user choose - Enter takes the recommendation.
+# and let the user choose. Enter takes the recommendation on a fresh install
+# and keeps the model already in use on a re-run or update.
 if [ -z "$MODEL" ]; then
   REC=$("$PY" -c "from glance.hardware import detect, recommend; print(recommend(detect()).tier.short)")
+  CUR=$("$PY" -c "from glance.local_model import State; s = State.load(); print(s.model.split(':')[-1] if s else '')")
+  DEFAULT="${CUR:-$REC}"
   say "checking this Mac"
   "$PY" scripts/model.py list; echo
-  if [ "$YES" -eq 1 ]; then MODEL="$REC"; else
+  if [ "$YES" -eq 1 ]; then MODEL="$DEFAULT"; else
+    if [ -n "$CUR" ]; then ENTER="press Enter to keep $CUR"; else ENTER="press Enter for $REC"; fi
     while [ -z "$MODEL" ]; do
-      a=$(ask "Which model? Type 2b, 4b, 8b or 30b, or press Enter for $REC: " | tr 'A-Z' 'a-z')
+      a=$(ask "Which model? Type 2b, 4b, 8b or 30b, or $ENTER: " | tr 'A-Z' 'a-z')
+      if [ -z "$a" ] && [ -n "$CUR" ]; then MODEL="$CUR"; break; fi
       a="${a:-$REC}"
       # too_big prints how much it needs and how much there is, or nothing
       too_big=$("$PY" -c "
@@ -159,4 +185,5 @@ echo "macOS will ask for Screen Recording, Accessibility and Input Monitoring:"
 echo "allow glance in each, then quit it from the menu bar and open it again."
 echo
 echo "Models:  .venv/bin/python scripts/model.py list | use 8b | status"
+echo "Update:  ./install.sh --update   (in $SELF_DIR)"
 echo "Remove:  ./install.sh --uninstall"

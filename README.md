@@ -125,8 +125,19 @@ python scripts/model.py use 4b      # switch to another size (downloads it if ne
 python scripts/model.py status      # is the model running, which one, where the log is
 ```
 
-- **Update glance:** run the install command again. Your settings and
-  downloaded models are kept.
+- **Update glance** - however you installed it:
+
+  | Installed with | Update with |
+  |---|---|
+  | the one-line command | the same one-line command again |
+  | Download ZIP / a clone, on Windows | `install.cmd -Update` in the glance folder |
+  | Download ZIP / a clone, on macOS | `./install.sh --update` in the glance folder |
+
+  It fetches the latest glance (`git pull` for a clone, a fresh download
+  otherwise), reinstalls what changed, and restarts glance - without asking
+  anything. Your model, `config.yaml`, key and downloaded models are kept;
+  re-running the plain installer also offers to keep the model you use.
+  Settings added in a new version use their defaults until you set them.
 - **Remove glance:** `install.cmd -Uninstall` on Windows, `./install.sh
   --uninstall` on macOS. It stops glance, removes the shortcuts, and asks
   before deleting the downloaded models.

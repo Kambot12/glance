@@ -5,19 +5,22 @@
 #
 # From a download or clone: double-click install.cmd, or
 #   .\install.cmd [-Model 2b|4b|8b|30b] [-Cpu] [-NoStartup] [-Yes]
+#   .\install.cmd -Update       get the latest glance, keep model and settings
 #   .\install.cmd -Uninstall
 #
 # It installs Python (through uv) and glance's dependencies, downloads the
 # vision model you pick plus llama.cpp to run it, locks the model server to
 # this PC with an API key, links glance to it, adds glance to the Start menu
 # and to sign-in, and starts it. Safe to re-run: every step checks first, and
-# an interrupted download resumes where it stopped.
+# an interrupted download resumes where it stopped. Re-running on an existing
+# install keeps the model in use unless you choose another.
 
 param(
     [string]$Model = '',
     [switch]$Cpu,
     [switch]$NoStartup,
     [switch]$Yes,
+    [switch]$Update,
     [switch]$Uninstall,
     [string]$Dir = ''
 )
@@ -103,23 +106,47 @@ function Save-Url([string]$Url, [string]$Out, [string]$Label, [int]$Tries = 30) 
 
 # --- 0. Get the code, when run straight from the web -------------------------
 $here = if ($PSScriptRoot) { Split-Path -Parent $PSScriptRoot } else { $null }
-if (-not $here -or -not (Test-Path (Join-Path $here 'main.py'))) {
-    $dest = if ($Dir) { $Dir } else { Join-Path $env:LOCALAPPDATA 'Programs\glance' }
-    Say "downloading glance ($Branch) to $dest"
+function Get-LatestCode([string]$Dest) {
+    # The branch's archive, copied over $Dest. config.yaml, .env, .venv and
+    # the downloaded models are not in the archive, so an update keeps them.
+    Say "downloading the latest glance ($Branch) to $Dest"
     $tmp = Join-Path $env:TEMP "glance-$([guid]::NewGuid().ToString('N'))"
     New-Item -ItemType Directory -Force $tmp | Out-Null
     $zip = Join-Path $tmp 'glance.zip'
     Save-Url "https://github.com/$Repo/archive/refs/heads/$Branch.zip" $zip 'glance'
     Expand-Archive $zip -DestinationPath $tmp -Force
     $src = Get-ChildItem $tmp -Directory | Select-Object -First 1
-    New-Item -ItemType Directory -Force $dest | Out-Null
-    # Copy over an existing install: config.yaml, .env and .venv are not in
-    # the archive, so an update keeps them.
-    Copy-Item -Path (Join-Path $src.FullName '*') -Destination $dest -Recurse -Force
+    New-Item -ItemType Directory -Force $Dest | Out-Null
+    Copy-Item -Path (Join-Path $src.FullName '*') -Destination $Dest -Recurse -Force
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+function Invoke-NewInstaller([string]$Dest, [hashtable]$Params, [switch]$Unattended) {
+    # The script on disk has just been replaced; run the new one, so an
+    # update also picks up changes to the installer itself. -Update runs
+    # it unattended: no questions, and the model in use is kept.
     $next = @{}
-    foreach ($k in $PSBoundParameters.Keys) { $next[$k] = $PSBoundParameters[$k] }
-    & (Join-Path $dest 'scripts\install.ps1') @next
+    foreach ($k in $Params.Keys) { if ($k -ne 'Update') { $next[$k] = $Params[$k] } }
+    if ($Unattended) { $next['Yes'] = $true }
+    & (Join-Path $Dest 'scripts\install.ps1') @next
+}
+
+if (-not $here -or -not (Test-Path (Join-Path $here 'main.py'))) {
+    $dest = if ($Dir) { $Dir } else { Join-Path $env:LOCALAPPDATA 'Programs\glance' }
+    Get-LatestCode $dest
+    Invoke-NewInstaller $dest $PSBoundParameters
+    return
+}
+if ($Update) {
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    if ((Test-Path (Join-Path $here '.git')) -and $git) {
+        Say "updating glance with git pull"
+        & git -C $here pull --ff-only
+        if ($LASTEXITCODE -ne 0) { throw "git pull failed - commit or stash local changes, then run -Update again" }
+    } else {
+        Get-LatestCode $here
+    }
+    Invoke-NewInstaller $here $PSBoundParameters -Unattended
     return
 }
 $Root = $here
@@ -193,6 +220,11 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 Say "$(uv --version)"
 
 # --- 2. Python + dependencies --------------------------------------------------
+# A running glance has its packages' DLLs open, and Windows will not let uv
+# replace an open file - so an update stops it first. Step 5 starts it again.
+Get-CimInstance Win32_Process -Filter "Name='python.exe' or Name='pythonw.exe'" |
+    Where-Object { $_.CommandLine -like '*main.py*--hud*' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 $env:UV_HTTP_TIMEOUT = '180'
 $env:UV_HTTP_RETRIES = '10'
 Say "installing Python and glance's dependencies"
@@ -202,21 +234,26 @@ if (-not (Invoke-Retry { uv sync --python 3.13 --extra hud })) {
 
 # --- 3. The model ---------------------------------------------------------------
 # Check the machine (CPU, RAM, graphics), recommend a size, show them all,
-# and let the user choose - Enter takes the recommendation.
+# and let the user choose. Enter takes the recommendation on a fresh install,
+# and keeps the model already in use on a re-run or update - an update must
+# never quietly swap someone's 4b for the recommended 2b.
 $fit = (& $Py -c "from glance.hardware import TIERS, detect, recommend; r = recommend(detect()); print(r.tier.short, r.budget_gb, *(f'{t.short}={t.peak_gb}' for t in TIERS))").Trim() -split ' '
 $recommended = $fit[0]
 $budget = [double]$fit[1]
 $needs = @{}
 foreach ($pair in $fit[2..($fit.Count - 1)]) { $k, $v = $pair -split '='; $needs[$k] = [double]$v }
 $sizes = @($needs.Keys | Sort-Object { $needs[$_] })
+$current = (& $Py -c "from glance.local_model import State; s = State.load(); print(s.model.split(':')[-1] if s else '')").Trim()
+$default = if ($current) { $current } else { $recommended }
 if (-not $Model) {
     Say "checking this PC"
     & $Py scripts\model.py list
     Write-Host ""
-    if ($Yes) { $Model = $recommended } else {
+    if ($Yes) { $Model = $default } else {
+        $enter = if ($current) { "press Enter to keep $current" } else { "press Enter for $recommended" }
         while (-not $Model) {
-            $answer = (Read-Host "Which model? Type 2b, 4b, 8b or 30b, or press Enter for $recommended").Trim().ToLower()
-            if (-not $answer) { $answer = $recommended }
+            $answer = (Read-Host "Which model? Type 2b, 4b, 8b or 30b, or $enter").Trim().ToLower()
+            if (-not $answer) { $answer = $default; if ($current) { $Model = $current; break } }
             if ($sizes -notcontains $answer) { Warn "'$answer' is not one of: $($sizes -join ', ')"; continue }
             if ($needs[$answer] -gt $budget) {
                 $sure = Read-Host "$answer needs about $($needs[$answer]) GB and this PC has room for about $([math]::Round($budget, 1)) GB - it will be very slow. Use it anyway? [y/N]"
@@ -248,9 +285,7 @@ foreach ($path in $wanted) {
 Say ("shortcuts: Start menu, desktop" + $(if ($NoStartup) { '' } else { ', and sign-in' }))
 
 # --- 5. Start it now ---------------------------------------------------------------
-Get-CimInstance Win32_Process -Filter "Name='python.exe' or Name='pythonw.exe'" |
-    Where-Object { $_.CommandLine -like '*main.py*--hud*' } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }  # pick up the new config
+# (step 2 stopped any running glance, so this one loads the new code and config)
 Start-Process -FilePath $Pyw -ArgumentList 'main.py', '--hud', '--processor', 'openai' -WorkingDirectory $Root
 
 Write-Host ""
@@ -261,4 +296,5 @@ Write-Host "  Ctrl+Alt+, click-through (clicks go to the window underneath)"
 Write-Host ""
 Write-Host "Models:  .venv\Scripts\python scripts\model.py list | use 8b | status"
 Write-Host "Logs:    $env:LOCALAPPDATA\glance"
+Write-Host "Update:  .\install.cmd -Update   (in $Root)"
 Write-Host "Remove:  .\install.cmd -Uninstall"
