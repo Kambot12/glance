@@ -10,22 +10,31 @@ it sends SIGUSR1 and exits, and the running instance shows its panel. A
 signal is the right channel here because it needs no port, no token and no
 network - the HTTP server is session-token gated, which a fresh process has
 no way to satisfy.
+
+Windows has no SIGUSR1, and os.kill there is TerminateProcess - including
+os.kill(pid, 0), the POSIX "is it alive?" probe. So on Windows liveness comes
+from OpenProcess and the poke is a named event (platform_win.request_reveal);
+os.kill is never called.
 """
 from __future__ import annotations
 
-import errno
 import json
 import logging
 import os
 import signal
 from pathlib import Path
 
+from glance import platform_win
+
 log = logging.getLogger("glance.singleton")
 
 
 def runtime_dir() -> Path:
     """Per-user, survives logout, not world-writable like /tmp."""
-    base = Path.home() / "Library" / "Application Support" / "glance"
+    if platform_win.IS_WINDOWS:
+        base = platform_win.runtime_dir()
+    else:
+        base = Path.home() / "Library" / "Application Support" / "glance"
     base.mkdir(parents=True, exist_ok=True)
     return base
 
@@ -34,8 +43,22 @@ def pidfile() -> Path:
     return runtime_dir() / "glance.pid"
 
 
+def _alive(pid: int) -> bool:
+    if platform_win.IS_WINDOWS:
+        return platform_win.pid_alive(pid)
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        # EPERM means alive but owned by another user: not our instance, and
+        # we could not signal it anyway. ESRCH and the rest: stale.
+        return False
+    return True
+
+
 def _executable_of(pid: int) -> str | None:
     """The path of the binary running as `pid`, or None."""
+    if platform_win.IS_WINDOWS:
+        return platform_win.process_image_path(pid)
     try:
         import ctypes  # noqa: PLC0415
 
@@ -81,14 +104,8 @@ def live_pid() -> int | None:
 
     if pid <= 0 or pid == os.getpid():
         return None
-    try:
-        os.kill(pid, 0)
-    except OSError as e:
-        if e.errno == errno.EPERM:
-            # Alive but owned by another user, so it is not our instance and
-            # we could not signal it anyway.
-            return None
-        return None  # ESRCH and anything else: treat as stale
+    if not _alive(pid):
+        return None
 
     running_exe = _executable_of(pid)
     if recorded_exe and running_exe and running_exe != recorded_exe:
@@ -134,6 +151,11 @@ def release() -> None:
 
 def poke(pid: int) -> bool:
     """Ask the running instance to show its panel."""
+    if platform_win.IS_WINDOWS:
+        if platform_win.request_reveal():
+            return True
+        log.warning("glance (pid %d) is not listening for a reveal request", pid)
+        return False
     try:
         os.kill(pid, signal.SIGUSR1)
         return True

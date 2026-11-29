@@ -36,6 +36,9 @@ class Exchange:
 
     question: str
     answer: str
+    #: Frame.ts of the capture this was asked about, so the image can be sent
+    #: where it was first sent (see OpenAICompatProcessor._messages).
+    frame_ts: float | None = None
 
 
 @dataclass(frozen=True)

@@ -205,7 +205,7 @@ def run_hud(cfg, args) -> int:
             return 0
         print(
             f"glance appears to be running (pid {existing}) but did not respond.\n"
-            "Quit it from the menu bar, or remove "
+            "Quit it from the menu bar (system tray on Windows), or remove "
             f"{singleton.pidfile()} if it is stale.",
             file=sys.stderr,
         )
@@ -319,16 +319,29 @@ def run_hud(cfg, args) -> int:
 
     signal.signal(signal.SIGTERM, _on_term)
     signal.signal(signal.SIGINT, _on_term)
-    signal.signal(signal.SIGUSR1, _on_reopen)
+    # Windows has no SIGUSR1; a second launch sets a named event instead,
+    # which the wake timer below checks without blocking.
+    reveal_event = None
+    if hasattr(signal, "SIGUSR1"):
+        signal.signal(signal.SIGUSR1, _on_reopen)
+    else:
+        from glance import platform_win  # noqa: PLC0415
+
+        reveal_event = platform_win.create_reveal_event()
+
+    def _on_wake() -> None:
+        if reveal_event is not None and platform_win.reveal_requested(reveal_event):
+            _on_reopen(None, None)
+
     singleton.claim()
     wake = QTimer()
     # 1 s, not 250 ms. This timer exists only so the interpreter gets a chance
-    # to run signal handlers; it does no work. Waking four times a second to
-    # do nothing keeps the CPU out of its deeper idle states for no benefit,
-    # and glance is meant to sit there all day on battery. A SIGTERM being
-    # noticed up to a second later costs nothing.
+    # to run signal handlers (and, on Windows, to check for a reveal request).
+    # Waking four times a second to do nothing keeps the CPU out of its deeper
+    # idle states for no benefit, and glance is meant to sit there all day on
+    # battery. A SIGTERM being noticed up to a second later costs nothing.
     wake.start(1000)
-    wake.timeout.connect(lambda: None)
+    wake.timeout.connect(_on_wake)
 
     app.exec()
     singleton.release()
@@ -336,7 +349,32 @@ def run_hud(cfg, args) -> int:
     return box["rc"]
 
 
+def ensure_streams() -> Path | None:
+    """Give a console-less process somewhere to write.
+
+    pythonw.exe - what a Windows sign-in shortcut runs, so no console window
+    opens - starts with sys.stdout and sys.stderr set to None. uvicorn's log
+    formatter calls sys.stdout.isatty() while the server is configured, so
+    glance died on launch with "Unable to configure formatter 'default'" and
+    install.cmd -Startup never got a running glance. Both streams go to
+    glance.log in the runtime directory instead. Returns that path, or None
+    when the streams were already there.
+    """
+    if sys.stdout is not None and sys.stderr is not None:
+        return None
+    from glance import singleton  # noqa: PLC0415
+
+    path = singleton.runtime_dir() / "glance.log"
+    stream = open(path, "a", encoding="utf-8", buffering=1)  # noqa: SIM115 - lives as long as the process
+    if sys.stdout is None:
+        sys.stdout = stream
+    if sys.stderr is None:
+        sys.stderr = stream
+    return path
+
+
 def main(argv: list[str] | None = None) -> int:
+    ensure_streams()
     args = parse_args(argv)
     setup_logging(args.verbose)
     load_dotenv()
@@ -350,6 +388,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.watch:
         cfg.watch.enabled = True
 
+    if cfg.provider.local_server and args.processor == "openai":
+        # The model server is glance's to start: it is detached, so it keeps
+        # running (and keeps the model loaded) across glance restarts.
+        from glance import local_model  # noqa: PLC0415
+
+        try:
+            log.info("%s", local_model.ensure_running())
+        except Exception as e:  # noqa: BLE001 - glance itself must still start
+            log.warning("could not start the local model server: %s: %s",
+                        type(e).__name__, e)
+
     problems = preflight(require_capture=args.source in ("screen", "sck"))
     if problems:
         for p in problems:
@@ -362,9 +411,11 @@ def main(argv: list[str] | None = None) -> int:
             log.warning(w)
 
     if args.hud:
-        # mss cannot leave a window out of a capture, so an mss-backed HUD
-        # would photograph itself. Prefer ScreenCaptureKit and say so.
-        if args.source == "screen":
+        # mss cannot leave a window out of a capture, so on macOS an
+        # mss-backed HUD would photograph itself. Prefer ScreenCaptureKit and
+        # say so. On Windows the panel excludes itself from every capture
+        # (WDA_EXCLUDEFROMCAPTURE), so mss is already the right backend.
+        if args.source == "screen" and sys.platform == "darwin":
             try:
                 from glance.capture.sck_source import _import_sck  # noqa: PLC0415
 

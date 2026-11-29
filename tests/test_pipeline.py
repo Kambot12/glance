@@ -252,3 +252,70 @@ def test_a_mode_without_a_user_prompt_falls_back_to_the_shared_default():
     m = ModeConfig(name="x", hotkey="<cmd>+<shift>+7", system_prompt="s")
     assert m.user_prompt is None
     assert DEFAULT_USER_PROMPT == "Here is the current screen capture."
+
+
+# ------------------------------------------ follow-ups reuse the prompt cache --
+def _proc():
+    from glance.config import ProviderConfig
+    from glance.vision.openai_compat import OpenAICompatProcessor
+
+    proc = OpenAICompatProcessor.__new__(OpenAICompatProcessor)
+    proc.cfg = ProviderConfig()
+    proc.jpeg_quality = 70
+    return proc
+
+
+def test_a_followup_prompt_starts_with_exactly_what_was_sent_before():
+    """The image stays on the turn that captured it.
+
+    It used to move to the newest question, so nothing before it matched the
+    previous prompt and a local server re-read the whole screenshot for every
+    follow-up - ~2.5 min each on a CPU-only laptop. With the prefix identical,
+    llama-server / Ollama serve it from their prompt cache.
+    """
+    import dataclasses
+
+    from PIL import Image
+
+    from glance.models import Exchange, Frame
+
+    proc, mode = _proc(), CFG.modes[0]
+    frame = dataclasses.replace(Frame(image=Image.new("RGB", (32, 32))), ocr_text="Total 42")
+
+    sent = proc._messages(frame, mode, [], None)
+    asked = sent[-1]["content"][0]["text"].split("\n\n")[0]
+    ex1 = Exchange(question=asked, answer="a1", frame_ts=frame.ts)
+
+    follow1 = proc._messages(frame, mode, [ex1], "what is the total?")
+    assert follow1[: len(sent)] == sent  # byte-identical prefix, OCR block included
+    assert follow1[len(sent)] == {"role": "assistant", "content": "a1"}
+    assert follow1[-1] == {"role": "user", "content": "what is the total?"}  # no image
+    assert sum(isinstance(m["content"], list) for m in follow1) == 1  # sent once
+
+    ex2 = Exchange(question="what is the total?", answer="42", frame_ts=frame.ts)
+    follow2 = proc._messages(frame, mode, [ex1, ex2], "and the average?")
+    assert follow2[: len(follow1)] == follow1  # and again on the next one
+
+
+def test_a_new_capture_still_carries_its_image_last():
+    """History about an older frame stays text; the new frame goes at the end."""
+    from PIL import Image
+
+    from glance.models import Exchange, Frame
+
+    proc, mode = _proc(), CFG.modes[0]
+    old = Exchange(question="q", answer="a", frame_ts=1.0)
+    frame = Frame(image=Image.new("RGB", (32, 32)), ts=2.0)
+    msgs = proc._messages(frame, mode, [old], None)
+    assert msgs[1] == {"role": "user", "content": "q"}
+    assert msgs[-1]["content"][1]["type"] == "image_url"
+
+
+async def test_the_orchestrator_records_which_frame_was_asked_about(tmp_path):
+    orch, hub = build(tmp_path)
+    await orch._dispatch(Event(kind="mode", mode="summarize", manual=True))
+    await orch._active
+    await orch._dispatch(Event(kind="followup", text="and then?"))
+    await orch._active
+    ts = orch.state.last_frame.ts
+    assert [ex.frame_ts for ex in orch.state.history("summarize")] == [ts, ts]

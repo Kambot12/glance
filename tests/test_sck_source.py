@@ -5,6 +5,7 @@ it is unusually expensive: the completion handler runs inside an ObjC block, so
 a Python exception escaping it (or a non-None return) raises an uncaught
 NSException and aborts the whole process rather than failing the capture.
 """
+import sys
 import threading
 
 import pytest
@@ -162,5 +163,6 @@ def test_unknown_source_names_all_three_forms():
         build_source("nope")
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz is macOS-only")
 def test_backing_scale_is_at_least_one():
     assert _backing_scale(1) >= 1.0

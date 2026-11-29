@@ -7,10 +7,14 @@ that died on "address already in use".
 import json
 import os
 import signal
+import sys
 
 import pytest
 
-from glance import singleton
+from glance import platform_win, singleton
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="SIGUSR1 is POSIX-only")
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows-only path")
 
 
 @pytest.fixture(autouse=True)
@@ -78,10 +82,15 @@ def test_a_live_pid_whose_executable_matches_is_detected():
     assert exe is not None and exe == singleton._executable_of(me)
 
 
-def test_a_legacy_bare_number_pidfile_is_still_read():
+def test_a_legacy_bare_number_pidfile_is_still_read(monkeypatch):
     """Files written by earlier versions must not wedge start-up."""
-    singleton.pidfile().write_text(f"{os.getppid()}\n")
-    # the parent shell is not glance, so it is correctly judged stale
+    # Pinned rather than taken from the parent process: on Windows the venv's
+    # python.exe is a launcher stub living under the checkout, so the parent's
+    # path contains "glance" whenever the repo is cloned as glance/.
+    monkeypatch.setattr(singleton, "_alive", lambda pid: True)
+    monkeypatch.setattr(singleton, "_executable_of", lambda pid: "/bin/zsh")
+    singleton.pidfile().write_text("4321\n")
+    # a live process that is not glance, so it is correctly judged stale
     assert singleton.live_pid() is None
 
 
@@ -93,6 +102,7 @@ def test_claim_records_the_executable_not_just_the_pid():
     singleton.release()
 
 
+@posix_only
 def test_poke_sends_sigusr1(monkeypatch):
     sent = {}
 
@@ -104,12 +114,40 @@ def test_poke_sends_sigusr1(monkeypatch):
     assert sent == {"pid": 4321, "sig": signal.SIGUSR1}
 
 
+@posix_only
 def test_poke_reports_failure(monkeypatch):
     def fake_kill(pid, sig):
         raise ProcessLookupError()
 
     monkeypatch.setattr(os, "kill", fake_kill)
     assert singleton.poke(4321) is False
+
+
+@windows_only
+def test_liveness_check_never_calls_os_kill_on_windows(monkeypatch):
+    """os.kill on Windows is TerminateProcess, even with signal 0.
+
+    The POSIX probe os.kill(pid, 0) would kill whatever process the pidfile
+    named - after a reboot, an unrelated program that inherited the PID.
+    """
+    def boom(pid, sig):
+        raise AssertionError(f"os.kill({pid}, {sig}) would terminate it on Windows")
+
+    monkeypatch.setattr(os, "kill", boom)
+    singleton.pidfile().write_text(json.dumps({"pid": os.getppid(), "exe": "C:/x/glance.exe"}))
+    assert singleton.live_pid() is None
+
+
+@windows_only
+def test_poke_on_windows_sets_the_reveal_event(monkeypatch):
+    monkeypatch.setattr(os, "kill", lambda *a: pytest.fail("os.kill used"))
+    handle = platform_win.create_reveal_event()
+    assert handle
+    assert platform_win.reveal_requested(handle) is False
+    assert singleton.poke(4321) is True
+    assert platform_win.reveal_requested(handle) is True
+    # auto-reset: one poke, one reveal
+    assert platform_win.reveal_requested(handle) is False
 
 
 def test_release_leaves_another_instances_file_alone():

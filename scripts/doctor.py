@@ -55,7 +55,30 @@ def check_imports(r: Report) -> None:
                 r.row(BAD, f"import {name}", "missing", "uv sync")
 
 
+def check_windows(r: Report) -> None:
+    """Windows has no capture or hotkey permissions; what it has instead."""
+    from glance.platform_win import supports_exclude_from_capture
+    from glance.privacy import list_windows
+
+    r.row(OK, "screen capture / hotkeys", "no permission needed on Windows")
+    if supports_exclude_from_capture():
+        r.row(OK, "panel kept out of captures", f"build {platform.version()}")
+    else:
+        r.row(WARN, "panel kept out of captures", f"build {platform.version()}",
+              "WDA_EXCLUDEFROMCAPTURE needs Windows 10 2004 (build 19041)+;\n"
+              "the --hud panel will appear in its own captures")
+    wins = list_windows()
+    if wins:
+        r.row(OK, "window enumeration (denylist)", f"{len(wins)} windows, titles readable")
+    else:
+        r.row(WARN, "window enumeration (denylist)", "no windows seen",
+              "the privacy denylist cannot see what is on screen")
+
+
 def check_permissions(r: Report) -> None:
+    if platform.system() == "Windows":
+        check_windows(r)
+        return
     if platform.system() != "Darwin":
         r.row(WARN, "macOS permissions", f"not applicable on {platform.system()}")
         return
@@ -127,7 +150,8 @@ def check_config(r: Report) -> None:
 
     path = ROOT / "config.yaml"
     if not path.exists():
-        r.row(BAD, "config.yaml", "missing", "cp config.example.yaml config.yaml")
+        r.row(BAD, "config.yaml", "missing",
+              "python scripts/pick_model.py --apply   (picks a model for this machine)")
         return
     try:
         cfg = load_config(path)
@@ -146,6 +170,47 @@ def check_config(r: Report) -> None:
     return cfg
 
 
+def check_openai_compatible(r: Report, cfg, base: str) -> bool:
+    """llama.cpp's llama-server, LM Studio, vLLM: GET /v1/models, no tokens spent.
+
+    Returns False when nothing OpenAI-shaped answers, so the caller can say
+    the server is missing.
+    """
+    import json
+    import os
+    import urllib.error
+    import urllib.request
+
+    req = urllib.request.Request(base + "/models")
+    key_env = cfg.provider.api_key_env
+    if key_env and os.environ.get(key_env):
+        # A locked-down server (llama-server --api-key) refuses the probe
+        # without it, which would otherwise read as "no server".
+        req.add_header("Authorization", f"Bearer {os.environ[key_env]}")
+    try:
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            ids = [m.get("id") for m in json.load(resp).get("data", [])]
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            r.row(BAD, "model server reachable", f"{base} refused the API key ({e.code})",
+                  f"${key_env or 'api_key_env'} must hold the key the server was\n"
+                  "started with (llama-server --api-key / --api-key-file)")
+            return True
+        return False
+    except (urllib.error.URLError, OSError, ValueError, AttributeError):
+        return False
+    r.row(OK, "model server reachable", f"{base} (OpenAI-compatible)")
+    if cfg.provider.model in ids:
+        r.row(OK, f"model {cfg.provider.model}", "served")
+    else:
+        # llama-server serves one model under its file name unless started
+        # with --alias, and accepts any name in requests - so this warns.
+        r.row(WARN, f"model {cfg.provider.model}", f"server lists {', '.join(map(str, ids)) or 'none'}",
+              "fine for a single-model server like llama-server; or start it\n"
+              f"with --alias {cfg.provider.model} so the names match")
+    return True
+
+
 def check_endpoint(r: Report, cfg) -> None:
     if cfg is None:
         return
@@ -155,10 +220,23 @@ def check_endpoint(r: Report, cfg) -> None:
 
     base = cfg.provider.base_url.rstrip("/")
     root = base[: -len("/v1")] if base.endswith("/v1") else base
+    local = "127.0.0.1" in base or "localhost" in base
     try:
         with urllib.request.urlopen(root + "/api/tags", timeout=4) as resp:
             models = [m["name"] for m in json.load(resp).get("models", [])]
     except (urllib.error.URLError, OSError, ValueError):
+        if local and check_openai_compatible(r, cfg, base):
+            return
+        if local:
+            # Local and silent: almost always Ollama not installed or not
+            # started, and every capture would fail at the model step.
+            r.row(BAD, "local model server", f"nothing answering at {root}",
+                  "start your model server. Ollama: install it (Windows: winget\n"
+                  "install Ollama.Ollama, macOS: brew install ollama), then\n"
+                  "python scripts/pick_model.py --apply --pull.\n"
+                  "llama.cpp: start llama-server and point base_url at it\n"
+                  "(INSTALL.md, 'Without Ollama').")
+            return
         # Not Ollama, or not reachable. A cloud endpoint is fine; just say so.
         r.row(WARN, "provider endpoint", f"{base} not probed",
               "a non-Ollama endpoint cannot be checked without spending a call")
@@ -170,6 +248,30 @@ def check_endpoint(r: Report, cfg) -> None:
         r.row(BAD, f"model {cfg.provider.model}", "not pulled",
               f"ollama pull {cfg.provider.model}\n"
               f"available: {', '.join(models) or 'none'}")
+
+
+def check_model_fit(r: Report, cfg) -> None:
+    """Whether the configured model suits this machine's memory."""
+    if cfg is None:
+        return
+    url = cfg.provider.base_url
+    if "127.0.0.1" not in url and "localhost" not in url:
+        return  # a cloud endpoint uses none of this machine's memory
+    from glance.hardware import TIERS, detect, recommend
+
+    hw = detect()
+    rec = recommend(hw)
+    by_name = {t.model: t for t in TIERS}
+    chosen = by_name.get(cfg.provider.model)
+    detail = f"{hw.ram_gb:.1f} GB RAM, {rec.runs_on}; suggested {rec.tier.model}"
+    if chosen is None:
+        r.row(OK, "model fits this machine", f"{cfg.provider.model} not sized here; {detail}")
+    elif chosen.peak_gb > by_name[rec.tier.model].peak_gb:
+        r.row(WARN, "model fits this machine", f"{cfg.provider.model} is too big: {detail}",
+              f"python scripts/pick_model.py --apply --pull\n"
+              f"({cfg.provider.model} peaks near {chosen.peak_gb} GB and will swap)")
+    else:
+        r.row(OK, "model fits this machine", detail)
 
 
 def check_port(r: Report, cfg) -> None:
@@ -186,8 +288,16 @@ def check_port(r: Report, cfg) -> None:
 
 
 def main() -> int:
-    print(f"glance doctor - {platform.system()} {platform.mac_ver()[0] or ''} "
-          f"{platform.machine()}\n")
+    print(f"glance doctor - {platform.system()} "
+          f"{platform.mac_ver()[0] or platform.version()} {platform.machine()}\n")
+    # main.py loads .env before reading the config; without the same here,
+    # every key kept in .env reads as "not set".
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(ROOT / ".env")
+    except ImportError:
+        pass  # reported as a missing import below
     r = Report()
     check_python(r)
     check_imports(r)
@@ -195,6 +305,7 @@ def main() -> int:
     check_window_titles(r)
     cfg = check_config(r)
     check_endpoint(r, cfg)
+    check_model_fit(r, cfg)
     check_port(r, cfg)
 
     print()

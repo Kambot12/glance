@@ -99,19 +99,52 @@ class HotkeyListener:
         self.submit = submit
         self._listener = None
 
-    def start(self) -> bool:
-        try:
-            from pynput import keyboard  # noqa: PLC0415
-        except ImportError:
-            log.error("pynput not installed; run with --no-hotkeys")
-            return False
-
+    def _mapping(self) -> dict:
         mapping = {
             m.hotkey: self._make(Event(kind="mode", mode=m.name, manual=True))
             for m in self.cfg.modes
         }
         mapping[self.cfg.pause_hotkey] = self._make(Event(kind="pause"))
         mapping[self.cfg.hud.toggle_hotkey] = self._make(Event(kind="panel"))
+        return mapping
+
+    def _labels(self) -> dict[str, str]:
+        labels = {m.hotkey: m.name for m in self.cfg.modes}
+        labels[self.cfg.pause_hotkey] = "pause/resume"
+        labels[self.cfg.hud.toggle_hotkey] = "show/hide panel"
+        return labels
+
+    def _start_windows(self) -> bool:
+        """RegisterHotKey: see hotkeys_win for why not pynput's hook."""
+        from glance.hotkeys_win import WinHotkeys  # noqa: PLC0415
+
+        listener = WinHotkeys(self._mapping())
+        listener.start()
+        if not listener.wait_ready():
+            log.error("hotkey thread did not start; continuing without hotkeys")
+            return False
+        labels = self._labels()
+        for combo in listener.registered:
+            log.info("hotkey %s -> %s", combo, labels[combo])
+        for combo, why in listener.failed.items():
+            log.error("hotkey %s (%s) not available: %s - pick another in config.yaml",
+                      combo, labels[combo], why)
+        if not listener.registered:
+            listener.stop()
+            return False
+        self._listener = listener
+        return True
+
+    def start(self) -> bool:
+        if platform.system() == "Windows":
+            return self._start_windows()
+        try:
+            from pynput import keyboard  # noqa: PLC0415
+        except ImportError:
+            log.error("pynput not installed; run with --no-hotkeys")
+            return False
+
+        mapping = self._mapping()
         try:
             self._listener = keyboard.GlobalHotKeys(mapping)
             self._listener.start()

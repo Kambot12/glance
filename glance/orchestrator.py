@@ -249,8 +249,9 @@ class Orchestrator:
         self._maybe_save(frame)
 
         log.info(
-            "%s %s -> %s (capture %.0f ms)",
+            "%s %s %s -> %s (capture %.0f ms)",
             "watch" if watch else origin,
+            mode.name,
             frame,
             self.processor.endpoint,
             (time.perf_counter() - t0) * 1000,
@@ -337,7 +338,7 @@ class Orchestrator:
             )
             await self.hub.broadcast({"type": "end"})
             return
-        self.state.record(mode_name, question, answer)
+        self.state.record(mode_name, question, answer, frame_ts=frame.ts)
         # Count only: the response body never reaches a log line by default.
         log.info("stream complete (%d chunks, %d chars)", len(parts), len(answer))
         await self.hub.broadcast({"type": "end"})

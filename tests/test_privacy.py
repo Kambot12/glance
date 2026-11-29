@@ -1,4 +1,8 @@
 """Denylist guard, including the two macOS-driven corrections."""
+import sys
+
+import pytest
+
 from glance.config import PrivacyConfig
 from glance.models import Allow, Block
 from glance.platform_mac import WindowInfo
@@ -63,3 +67,15 @@ def test_a_region_capture_catches_a_denied_window_overlapping_it():
     cfg = PrivacyConfig(denied_processes=["1Password"])
     windows = [win("1Password", "Vault", (700, 500, 300, 200))]
     assert isinstance(guard(cfg, windows).check((0, 0, 800, 600)), Block)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="EnumWindows is Windows-only")
+def test_windows_lister_sees_real_windows_with_readable_titles():
+    """Before this existed the lister returned [] on Windows: the denylist
+    silently allowed everything."""
+    from glance.privacy import list_windows
+
+    wins = list_windows()
+    assert wins, "a desktop session always has at least the shell's windows"
+    assert all(w.title is not None for w in wins)
+    assert any(w.owner for w in wins)

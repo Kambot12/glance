@@ -3,8 +3,10 @@
 glance reads your screen on a hotkey, sends the frame to a vision model, and
 streams the answer back to a floating panel and a local web page.
 
-It is developed and verified on **macOS 27.2 (arm64), Python 3.13**. Windows
-support is written but not yet run on Windows — see [Windows](#windows).
+It runs on **macOS** (developed on macOS 27.2, arm64) and **Windows 10 2004+
+/ 11** (run on Windows 11 23H2, x64), Python 3.13. Each platform has a
+one-command installer: [macOS](#macos) `./install.sh`, [Windows](#windows)
+`install.cmd`.
 
 If something behaves strangely rather than simply failing, check
 [NOTES.md](NOTES.md) first: it collects the failures that cost real time,
@@ -31,16 +33,30 @@ Measured on a MacBook Pro M1 Pro, 16 GB, running `qwen3-vl:8b`:
 The first capture after a cold start is slower, because the model has to be
 read into memory before any tokens appear.
 
-Rough guidance:
+You do not have to work this out by hand. The installers run
+`scripts/pick_model.py`, which reads RAM, GPU and core count, writes the
+right model into `config.yaml` and pulls it. Run it yourself any time:
 
-| Your RAM | Workable |
-|---|---|
-| 8 GB | a 3B model (`llama3.2` is 2.0 GB) — an 8B will swap and crawl |
-| 16 GB | 8B comfortably, which is what this is tuned for |
-| 32 GB+ | larger vision models, longer history |
+```bash
+python scripts/pick_model.py                 # what it would pick, and why
+python scripts/pick_model.py --apply --pull  # set it and download it
+```
 
-**It must be a vision model.** `llama3.1:8b` and `deepseek-r1:8b` cannot see
-images at all; they will fail or hallucinate. Vision-capable options include
+What it chooses (RAM after ~3.5–4 GB for the OS, or VRAM on an NVIDIA GPU):
+
+| Machine | Model | On disk |
+|---|---|---|
+| ~6 GB RAM, CPU only | `qwen3-vl:2b` | 1.9 GB |
+| 8 GB | `qwen3-vl:4b` | 3.3 GB |
+| 16 GB, or Apple Silicon 16 GB | `qwen3-vl:8b` — what the prompts are tuned on | 6.1 GB |
+| 32 GB+ | `qwen3-vl:30b` | 19 GB |
+| NVIDIA GPU | the largest that fits in **VRAM** | |
+
+On a CPU with 4 or fewer cores it also downsizes frames to 1024 px and
+raises the timeout, because a capture takes minutes rather than seconds there.
+
+**It must be a vision model.** `llama3.1:8b`, `llama3.2` and `deepseek-r1:8b`
+cannot see images at all; they will fail or hallucinate. Vision-capable options include
 `qwen3-vl` (any size), `llava`, `llama3.2-vision` and `minicpm-v`.
 
 On Apple Silicon the GPU is used through Metal automatically and shares system
@@ -71,9 +87,15 @@ pay per image. The local default exists so neither of those is true.
 ### 1. From source (recommended first run)
 
 ```bash
-git clone <your-fork-url> glance && cd glance
+git clone https://github.com/Kambot12/glance && cd glance
+./install.sh                        # uv, deps, Ollama, the right model, doctor
+```
+
+or by hand:
+
+```bash
 uv sync --extra hud --extra sck     # add --extra ocr for on-image text
-cp config.example.yaml config.yaml
+.venv/bin/python scripts/pick_model.py --apply --pull
 .venv/bin/python scripts/doctor.py  # tells you exactly what is missing
 ```
 
@@ -220,57 +242,175 @@ Right-clicking the panel gives the same menu.
 
 ## Windows
 
-> **Status: written, not yet run on Windows.** The code is behind platform
-> guards and cannot affect macOS. Treat this section as the plan, and expect to
-> fix things. Reports welcome.
+Needs **Windows 10 version 2004 (build 19041) or newer**, or Windows 11.
+Nothing else - no git, no Python: the installer fetches uv, which fetches
+its own Python.
 
-Windows is in several ways the easier target:
+### 1. Install
 
-- **No permission system for screen capture.** There is no TCC equivalent, so
-  there is nothing to grant and nothing to re-grant. The entire macOS
-  permission story above disappears.
-- **Hotkeys need no permission** either.
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/Kambot12/glance/main/scripts/install.ps1 | iex"
+```
 
-The one real difference is **how the panel is kept out of captures**:
+That downloads glance to `%LOCALAPPDATA%\Programs\glance`. From a download
+or clone, double-click `install.cmd` instead; it installs in place. Either
+way it does, in order:
+
+1. installs **uv** (with `winget`, or from uv's own checksummed release if
+   winget is missing or fails)
+2. `uv sync --extra hud` - Python 3.13, the pinned dependencies, the panel
+3. shows the model sizes with the one this PC can run marked, and asks
+4. `scripts/model.py install <size>`: downloads llama.cpp (the Vulkan build
+   if any GPU is visible, integrated graphics included, else the CPU build)
+   and the Qwen3-VL model, all resumable and checked against published
+   SHA-256s; generates the server's API key; points `config.yaml` and `.env`
+   at it; starts the server and waits until it answers
+5. adds **glance** to the Start menu, the desktop and sign-in
+6. starts glance
+
+Every step checks before it acts, so re-running it is how you resume or
+repair. Options: `-Model 4b` skips the question, `-Cpu` never uses the GPU,
+`-NoStartup` leaves sign-in alone, `-Yes` takes the recommended answers.
+`install.cmd -Uninstall` removes the shortcuts, stops the server and offers
+to delete the downloads.
+
+### 2. Run
+
+```powershell
+.\glance.cmd                 # panel + hotkeys + local model
+```
+
+It prints a `http://127.0.0.1:8765/#t=...` link for the web view, and puts an
+eye icon in the system tray (Show/Hide, modes, Quit).
+
+| Hotkey | Does |
+|---|---|
+| **Ctrl+Alt+1** | summarize what is on screen |
+| **Ctrl+Alt+2** | **solve** - answers the question on screen |
+| **Ctrl+Alt+3** | explain the code on screen |
+| **Ctrl+Alt+4** | read a dashboard or chart |
+| **Ctrl+Alt+0** | pause / resume |
+| **Ctrl+Alt+.** | show / hide the panel |
+
+These are the same `config.yaml` entries as on a Mac. The file writes them
+Mac-style (`<cmd>+<shift>+1`) and glance reads `<cmd>+<shift>` as
+`<ctrl>+<alt>` on Windows, because Win+Shift+<n> is taken by the taskbar.
+A hotkey written without `<cmd>` is used exactly as written. On keyboard
+layouts where Ctrl+Alt is AltGr (German, Polish, ...) pick another
+combination, e.g. `<ctrl>+<shift>+1`.
+
+### 3. Sign-in
+
+The installer puts a `glance` shortcut in `shell:startup` (skip it with
+`-NoStartup`). It runs `pythonw.exe`, so no console window opens; with no
+console, glance writes what it would have printed to
+`%LOCALAPPDATA%\glance\glance.log`. glance starts the model server itself,
+so that one shortcut brings everything up. Turn it off in Task Manager ->
+Startup apps.
+
+### How Windows differs
+
+- **No permissions.** There is no Screen Recording, Accessibility or Input
+  Monitoring to grant; the whole macOS permission story disappears.
+- **The panel hides itself from *every* capture, not just glance's.**
 
 | | macOS | Windows |
 |---|---|---|
 | Who excludes | the **capturer** | the **window itself** |
 | API | `SCContentFilter(display:excludingWindows:)` | `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)` |
-| Scope | per capture — hidden from glance only | system-wide — hidden from **everything** |
+| Scope | per capture - hidden from glance only | system-wide - hidden from **everything** |
 
-This is worth understanding before you rely on it. On macOS the panel is
-removed from glance's frames and stays visible to Zoom, Teams and OBS. On
-Windows there is no per-capture exclusion: excluding the panel from glance's
-captures also hides it from screen sharing and from screenshots. The only
-alternative is hiding the window around each capture, which flickers and races
-the compositor.
+  On macOS the panel is removed from glance's frames and stays visible to
+  Zoom, Teams and OBS. On Windows there is no per-capture exclusion: keeping
+  it out of glance's captures also keeps it out of screen shares and
+  screenshots. On builds before 19041 glance logs a warning and leaves the
+  panel visible rather than use `WDA_MONITOR`, which blacks it out on screen.
+- **The denylist matches the `.exe` name** (`1Password`, `Bitwarden`,
+  `KeePass`, ...) and window titles, which are always readable on Windows.
+- **Virtual desktops.** The panel belongs to the desktop it was created on;
+  pinning across desktops needs an undocumented COM interface whose GUIDs
+  change between builds, so it is not attempted.
+- **Weak laptops.** On a CPU-only machine with 2-4 cores, even `qwen3-vl:2b`
+  takes minutes per capture. `pick_model.py` sets a 15-minute timeout and
+  1024 px frames for that case. Close browser tabs before a capture; the
+  model needs the RAM.
 
-`WDA_EXCLUDEFROMCAPTURE` needs **Windows 10 version 2004 (build 19041)** or
-newer. On older builds glance logs a warning and leaves the panel visible,
-rather than falling back to `WDA_MONITOR`, which blacks the window out on
-screen instead of removing it from the capture.
+## Without Ollama: llama.cpp's `llama-server`
 
-Other known gaps:
+glance talks to any OpenAI-compatible `/v1` endpoint, and `llama-server` is
+one. It is worth it on a slow connection or a CPU-only PC: Ollama's Windows
+installer is ~2 GB, most of it GPU libraries such a machine never loads,
+while llama.cpp's CPU build is ~25 MB. The model is the same Qwen3-VL at
+the same quantization, so the answers are the same.
 
-- **Virtual desktops.** There is no equivalent of
-  `NSWindowCollectionBehaviorCanJoinAllSpaces`. The panel belongs to the
-  virtual desktop it was created on. Pinning across desktops needs the
-  undocumented `IVirtualDesktopManagerInternal` COM interface, whose GUIDs
-  change between Windows builds — not worth the fragility.
-- **Capture backend.** `dxcam` (DXGI Desktop Duplication) is the intended
-  source; install with `uv sync --extra windows`.
+1. From <https://github.com/ggml-org/llama.cpp/releases> take
+   `llama-<build>-bin-win-vulkan-x64.zip` if the PC has *any* GPU,
+   integrated AMD/Intel graphics included, otherwise
+   `llama-<build>-bin-win-cpu-x64.zip` (macOS: `brew install llama.cpp`,
+   which uses Metal). Unzip it. `llama-server --list-devices` shows what
+   the Vulkan build can use.
+2. From <https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF> take the
+   model and its vision projector (use the `4B` / `8B` repos for bigger
+   machines):
+   - `Qwen3VL-2B-Instruct-Q4_K_M.gguf` (1.1 GB)
+   - `mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf` (0.45 GB) - the part that sees
+     the image; without `--mmproj` the model is text-only
+3. Make it a key. By default llama-server accepts requests from **any web
+   page** you visit (no key, CORS `*`), so a page could quietly use your
+   model through `localhost`. Put a random key in a file, one line:
 
-```powershell
-git clone <your-fork-url> glance; cd glance
-uv sync --extra hud --extra windows
-copy config.example.yaml config.yaml
-.venv\Scripts\python main.py --hud --processor openai
-```
+   ```powershell
+   python -c "import secrets; print('sk-local-' + secrets.token_urlsafe(32))" |
+     Out-File -Encoding ascii api-key.txt
+   ```
 
-Autostart on Windows is a shortcut in
-`shell:startup`, or a `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-entry — the LaunchAgent script is macOS-only.
+   (`Out-File -Encoding ascii`, not `>`: in Windows PowerShell 5.1 `>`
+   writes UTF-16, which llama-server reads as a different key.)
+
+   and the same value in glance's `.env` as `LLAMA_API_KEY=...`.
+4. Serve it:
+
+   ```powershell
+   llama-server -m Qwen3VL-2B-Instruct-Q4_K_M.gguf `
+     --mmproj mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf `
+     --host 127.0.0.1 --port 8080 --alias qwen3-vl:2b `
+     -ngl 99 -np 1 -c 6144 -fa on -ctk q8_0 -ctv q8_0 `
+     --api-key-file api-key.txt --cors-origins localhost --no-cors-credentials
+   ```
+
+   `-ngl 99` puts every layer on the GPU (leave it out for the CPU build).
+
+   `-np 1` keeps the whole context for one request (the default splits it
+   across slots); `-c 6144` fits a screenshot, the history and a full answer;
+   the 8-bit KV cache halves its memory. A browser cannot attach the key
+   without a CORS preflight, which `--cors-origins localhost` refuses.
+5. In `config.yaml`: `base_url: "http://127.0.0.1:8080/v1"`,
+   `model: "qwen3-vl:2b"` (matching `--alias`) and
+   `api_key_env: LLAMA_API_KEY` - the variable's name, never the key.
+
+`scripts/doctor.py` recognises it through `/v1/models`, sending the key, and
+says so if the key is refused. Nothing starts the server for you: run it
+before glance, or put a shortcut to it in `shell:startup`.
+
+**Use the integrated GPU even if it is weak.** Measured on a 2-core Ryzen 3
+3250U laptop (Radeon Vega 3, 8 GB of which 2 GB is reserved for graphics,
+5400 rpm HDD), same model, same 1024 px screenshot:
+
+| | CPU build | Vulkan build, `-ngl 99` |
+|---|---|---|
+| reading the screenshot | 5 tokens/s | 19 tokens/s |
+| writing the answer | 4 tokens/s | 11 tokens/s |
+| capture -> full answer | 5 min 14 s | **50 s** |
+| follow-up question | 2 min 29 s* | **2.5 s** |
+| loading the model | ~5 min | ~2 min |
+
+Most of the CPU build's time was not computing at all: with the model in
+system RAM the machine was swapping (~1,000 pages/s, disk 660% busy, CPU
+46%). On an integrated GPU the model lives in the memory already reserved
+for graphics, which otherwise sits idle.
+
+\* before follow-ups kept the screenshot where it was first sent; now the
+server reuses its cached prompt and processes only the new question.
 
 ---
 

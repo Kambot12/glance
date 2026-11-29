@@ -220,6 +220,28 @@ restart.
 `suppress` defaults off, so the focused application also receives ⌘⇧2. A web
 page watching for unusual modifier combinations can see it.
 
+### On Windows the hook dies silently; use RegisterHotKey
+
+pynput's Windows listener is a low-level keyboard hook (`WH_KEYBOARD_LL`):
+every keystroke on the system calls into Python, and if one call runs past
+`LowLevelHooksTimeout` Windows removes the hook without telling anyone. On
+a 2-core laptop with the model server holding most of the RAM this
+happened in ordinary use: glance logged all six hotkeys as registered,
+stayed up, answered its web view - and never saw another keypress until it
+was restarted. The first Windows fix (folding AltGr into Alt) was real but
+treated a symptom of the same backend.
+
+Windows now uses `RegisterHotKey` (`glance/hotkeys_win.py`): Windows does
+the matching and posts `WM_HOTKEY` for the registered combos only, so
+nothing runs per keystroke and nothing can time out. `MOD_NOREPEAT` stops
+the double-fire a held key caused, AltGr arrives as Ctrl+Alt with no
+special case, and a combo another program owns fails at registration with
+its name in the log instead of quietly never firing. Unlike the hook it
+also answers injected input, so `tests/test_hotkeys.py` presses real
+chords through `keybd_event` - the first hotkey test here that does not
+need a human. And unlike the hook it consumes the keystroke: the focused
+application (or web page) no longer receives Ctrl+Alt+<n> at all.
+
 ---
 
 ## Model and conversation
@@ -242,6 +264,20 @@ their own `user_prompt` for this reason.
 
 A blank panel looks like a hang, and recording the empty turn teaches the
 model, through its own transcript, that saying nothing is acceptable here.
+
+### Keep the image where it was first sent, or every follow-up re-reads it
+
+A follow-up was built as `[history as text] -> [follow-up + image]`. The
+image moved from the capture's turn to the newest question, so the prompt
+never started the way the previous one had, and a local server re-processed
+the whole screenshot every time. On a CPU-only laptop that made a follow-up
+as slow as the capture itself: 2 min 29 s to answer "what is the error
+rate?". Now each Exchange records the `frame_ts` it was asked about and the
+image stays on that turn; a follow-up's prompt is byte-identical to the
+previous prompt plus its answer, llama-server reuses its KV cache, and the
+same follow-up took 2.5 s (16 new tokens processed). Cloud APIs with prompt
+caching benefit the same way. The JPEG has to be re-encoded identically for
+this to hold, which it is: same image, same quality.
 
 ---
 
@@ -324,11 +360,48 @@ recordings, not concealment.
 
 ## Windows
 
-> Everything above was measured on macOS 27.2 (arm64). This section is
-> different in kind: `glance/platform_win.py` is written against the
-> documented Win32 API and **has never been run on Windows**. What follows
-> separates what is structurally true from what still needs checking. Do not
-> read the second list as fact.
+> Everything above was measured on macOS 27.2 (arm64). This section was first
+> written against the documented Win32 API alone; it has since been run on
+> Windows 11 23H2 (build 22631, x64, a 2-core Ryzen 3 with 6 GB RAM and
+> integrated graphics). The first subsection is what that run found.
+
+### What the first Windows run found
+
+- **`os.kill(pid, 0)` kills the process.** On POSIX it is the standard
+  "does this PID exist?" probe. On Windows there is no signal 0: `os.kill`
+  with anything but `CTRL_C_EVENT`/`CTRL_BREAK_EVENT` calls
+  `TerminateProcess(handle, sig)`. `singleton.live_pid()` used it on the PID
+  in the pidfile - which after a reboot can belong to any program - so a
+  stale pidfile meant glance would kill an unrelated process at startup.
+  Two tests pointed it at the test runner's own parent process. Liveness now comes from
+  `OpenProcess` + `GetExitCodeProcess`, and a test fails if `os.kill` is
+  reached on Windows at all.
+- **No SIGUSR1.** `signal.SIGUSR1` does not exist, so `--hud` raised
+  `AttributeError` before the panel appeared. The second-launch poke is now
+  an auto-reset named event, `Local\glance-reveal`, checked by the existing
+  1 s wake timer - no extra thread, and `Local\` keeps it per-session.
+- **The denylist was silently off.** `list_windows()` returned `[]` off
+  macOS, so `PrivacyGuard` allowed every capture with a password manager on
+  screen. It now uses `EnumWindows`, skipping minimised and DWM-cloaked
+  windows (suspended UWP apps, other virtual desktops). Titles are always
+  readable on Windows, so fail-closed never has to fire.
+- **Mac hotkeys are shell-reserved.** pynput's `<cmd>` is the Windows key,
+  and Win+Shift+1..9 launches the nth taskbar app, Win+. opens the emoji
+  panel - Windows consumes them before pynput sees anything. The config
+  loader reads `<cmd>+<shift>` as `<ctrl>+<alt>`, so one example config
+  serves both platforms.
+- **Never set argtypes on `ctypes.windll.user32`.** It is one shared object;
+  mss and pynput call through it too. `platform_win` uses private
+  `WinDLL(..., use_last_error=True)` instances, which is also what makes
+  `ctypes.get_last_error()` return anything other than 0.
+- **The venv's `python.exe` is a launcher stub** living inside the checkout:
+  it starts the real interpreter as a child. So the parent of any glance
+  process has "glance" in its path, which broke a test that assumed the
+  parent shell could never look like glance. (`sys.executable` reports the
+  stub; `QueryFullProcessImageNameW` on our own PID reports the base
+  interpreter.)
+- **`read_text()` without an encoding is cp1252 on Windows.** Config is now
+  read as UTF-8 explicitly.
 
 ### Most of the macOS pain simply does not exist here
 
@@ -372,11 +445,12 @@ instead.
   across desktops needs the undocumented `IVirtualDesktopManagerInternal` COM
   interface, whose GUIDs change between Windows builds — deliberately not
   chased.
-- **Autostart** is a `shell:startup` shortcut or an
-  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` entry.
-  `scripts/launch_agent.py` is macOS-only and will not help.
-- **Capture backend.** `dxcam` (DXGI Desktop Duplication) is intended;
-  `uv sync --extra windows`. `mss` also works and is the safer first try.
+- **Autostart** is a `shell:startup` shortcut, which `install.cmd -Startup`
+  creates (pointing at `pythonw.exe`, so no console window).
+  `scripts/launch_agent.py` is macOS-only.
+- **Capture backend.** mss (GDI `BitBlt`) is what runs and is verified, and
+  it honours `WDA_EXCLUDEFROMCAPTURE`. `dxcam` (DXGI Desktop Duplication) is
+  still only an optional extra with no source behind it.
 - **Code signing.** An unsigned `.exe` triggers SmartScreen. An OV certificate
   earns reputation slowly; an EV one is immediate and costs roughly $300/yr.
   As on macOS, building from source avoids the question entirely.
@@ -385,18 +459,25 @@ instead.
 
 Each step depends on the one before it, which is the lesson from the macOS
 side — several bugs there were only reachable once an earlier one was fixed.
+Status from the first Windows 11 run in brackets.
 
-1. `scripts/doctor.py` runs and the imports resolve.
-2. Headless path: `--source file:assets/sample.png --processor mock`.
-3. Real capture: `--source screen --processor mock`.
+1. `scripts/doctor.py` runs and the imports resolve. **[done]**
+2. Headless path: `--source file:assets/sample.png --processor mock`. **[done]**
+3. Real capture: `--source screen --processor mock`. **[done, through the
+   privacy guard and a live WebSocket]**
 4. Hotkeys fire **by physical keypress** — synthetic ones cannot test this
    (see above), and the HUD-plus-hotkeys combination is exactly what aborted
-   on macOS, so test them together rather than separately.
+   on macOS, so test them together rather than separately. **[listener
+   registers all six combos with --hud and stays up; keypress needs a
+   human]**
 5. Panel floats and stays on top; check it survives another app launching.
+   **[WS_EX_TOPMOST set; re-asserted by the keep-on-top timer]**
 6. `SetWindowDisplayAffinity` returns true **and** the panel is still visible
    on screen afterwards — verify both, since the failure mode of the older
-   flag is a window that blanks itself.
-7. Record the screen and confirm the panel is absent from the file.
+   flag is a window that blanks itself. **[GetWindowDisplayAffinity reads
+   back 0x11]**
+7. Record the screen and confirm the panel is absent from the file. **[inside
+   its rect, mss with the panel up vs. after it is gone differs by 0.0]**
 
 ### Smaller things that will differ
 

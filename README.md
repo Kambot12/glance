@@ -2,10 +2,58 @@
 
 Hotkey → screen capture → vision model → streaming local web view, with an
 always-on-top panel that stays out of its own captures.
-Built and verified on **macOS 27.2 (arm64), Python 3.13**.
+Runs on **macOS** (built on macOS 27.2, arm64) and **Windows 10 2004+ / 11**
+(verified on Windows 11 23H2, x64), Python 3.13.
 
-**Installing?** See [INSTALL.md](INSTALL.md) — app bundle, login agents,
-permissions, and the Windows plan.
+## Install
+
+One command. It installs glance, asks which model you want (and suggests
+the one this machine can run), downloads it, locks the model server to your
+machine, links the two, starts glance, and starts it again at every sign-in.
+
+**Windows 10 (2004+) / 11** - in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/Kambot12/glance/main/scripts/install.ps1 | iex"
+```
+
+or download the repo and double-click **`install.cmd`**. Hotkeys: Ctrl+Alt+1..4.
+
+**macOS** (needs [Homebrew](https://brew.sh)) - in Terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Kambot12/glance/main/install.sh | bash
+```
+
+Hotkeys: ⌘⇧1..4. macOS then asks for Screen Recording, Accessibility and
+Input Monitoring - allow glance in each.
+
+### The model
+
+glance reads your screen with a local vision model (Qwen3-VL) run by
+llama.cpp. Pick the size at install time, or change it whenever you like:
+
+```bash
+python scripts/model.py list        # sizes, what fits this machine, what is installed
+python scripts/model.py use 4b      # switch (downloads it first if needed)
+python scripts/model.py status      # is the server up, which model, where the log is
+```
+
+| Size | Download | RAM it wants | Good for |
+|---|---|---|---|
+| `2b` | 1.6 GB | ~2.6 GB | 6-8 GB laptops; summaries, reading text |
+| `4b` | 3.0 GB | ~4.2 GB | 8-12 GB; noticeably better at reasoning |
+| `8b` | 5.8 GB | ~6.6 GB | 16 GB or Apple Silicon; what the prompts are tuned on |
+| `30b` | 19.3 GB | ~21 GB | 32 GB+ |
+
+(Use `.venv\Scripts\python` on Windows, `.venv/bin/python` on macOS, from the
+glance folder.) The server only listens on `127.0.0.1` and needs a key that
+the installer puts in glance's `.env`, so neither web pages nor other
+machines can use it. glance starts it on launch; it keeps the model loaded
+across glance restarts.
+
+Details, Ollama or a cloud model instead, and troubleshooting:
+[INSTALL.md](INSTALL.md).
 
 **Extending it, or debugging something strange?** See [NOTES.md](NOTES.md) —
 every failure that cost real time, with the symptom that was visible, what was
@@ -16,11 +64,16 @@ thing and were another.
 
 glance is 60 MB resident; the model is the requirement. Measured on an M1 Pro
 with `qwen3-vl:8b`: **6.2 GB on disk, 6.1 GB peak RAM, ~60 s** per capture.
-8 GB machines want a 3B model instead. It must be a **vision** model —
-`llama3.1` and `deepseek-r1` cannot see images. Full table, including the
-cloud alternative, in [INSTALL.md](INSTALL.md#what-it-needs).
+Smaller machines want a smaller model — `python scripts/pick_model.py` reads
+RAM, GPU and cores and says which (2b / 4b / 8b / 30b). It must be a
+**vision** model — `llama3.1`, `llama3.2` and `deepseek-r1` cannot see
+images. Full table, including the cloud alternative, in
+[INSTALL.md](INSTALL.md#what-it-needs).
 
-## Quick start
+## Quick start (by hand, for development)
+
+Paths below are macOS; on Windows use `.venv\Scripts\python` and
+`copy` instead of `cp`.
 
 ```bash
 uv sync                                  # creates .venv, installs pinned deps
@@ -115,8 +168,14 @@ including the ones that are only reachable once an earlier bug is fixed.
   with instructions, never a crash or a black frame.
 - **Linux** — a Wayland session is detected at startup and exits with a clear
   message (mss and pynput need X11).
-- **Windows** — `dxcam` and `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`
-  are stubs behind a platform guard; untested here by design.
+- **Windows** — no permissions to grant. Capture is mss; the panel excludes
+  itself with `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`, which is
+  system-wide (it also disappears from screen shares). The denylist reads
+  windows with `EnumWindows`, matching the `.exe` name. Mac-style hotkeys in
+  the config are read as Ctrl+Alt, because Win+Shift+<n> belongs to the shell.
+  And never `os.kill(pid, 0)` here: on Windows that is TerminateProcess, so
+  liveness goes through `OpenProcess` and the second-launch poke is a named
+  event instead of SIGUSR1. See [NOTES.md](NOTES.md#windows).
 - **Floating over fullscreen is an *application* property, not a window one.**
   The panel was invisible over another app's fullscreen Space, which looked
   like a window-level problem and was not: at `NSStatusWindowLevel` (25), 101
@@ -169,9 +228,15 @@ including the ones that are only reachable once an earlier bug is fixed.
       locally built app is never quarantined), `scripts/launch_agent.py`
       installs a login agent, and the permission text adapts to how the
       process was launched. See [INSTALL.md](INSTALL.md).
-- [~] **Step 5** — Windows: `platform_win.py` written against the documented
-      Win32 API but **not yet run on Windows**. `--lan` hardening and the QR
-      on a phone still to do.
+- [x] **Step 5** — Windows, run on Windows 11 23H2: the test suite, real mss
+      capture through the privacy guard over a live WebSocket
+      (`verify_pipeline.py --source screen`), hotkey registration, the model
+      picker, and the `--hud` panel: the OS reports it topmost with display
+      affinity `0x11`, and inside its rect a capture with the panel up and
+      one after it is gone differ by 0.0. A second launch hands over to the
+      first through the reveal event. Still to verify on Windows: a hotkey
+      by physical keypress, a real model answer, and `install.cmd` end to
+      end. `--lan` hardening and the QR on a phone still to do.
 
 ### Two bugs the end-to-end runs caught
 
@@ -191,7 +256,7 @@ Both were invisible to the unit tests, which is the argument for
 ## Tests
 
 ```bash
-.venv/bin/python -m pytest -q                      # 136 unit/integration tests
+.venv/bin/python -m pytest -q                      # 157 unit/integration tests
 .venv/bin/python scripts/verify_pipeline.py        # real server, real WebSocket
 ```
 

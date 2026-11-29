@@ -165,3 +165,41 @@ def test_hide_from_screen_recording_can_be_turned_off():
     from glance.config import HudConfig
 
     assert HudConfig(hide_from_screen_recording=False).hide_from_screen_recording is False
+
+
+# --------------------------------------------------- platform hotkeys ---
+@pytest.mark.parametrize(
+    "written,on_windows",
+    [
+        ("<cmd>+<shift>+1", "<ctrl>+<alt>+1"),
+        ("<cmd>+<shift>+9", "<ctrl>+<alt>+9"),
+        ("<cmd>+g", "<ctrl>+g"),
+        ("<ctrl>+<shift>+1", "<ctrl>+<shift>+1"),  # no <cmd>: left as written
+    ],
+)
+def test_mac_hotkeys_mean_ctrl_alt_on_windows(written, on_windows, monkeypatch):
+    """Win+Shift+<n> belongs to the Windows shell, so <cmd> is translated."""
+    monkeypatch.setattr("glance.config.IS_WINDOWS", True)
+    raw = {"modes": [dict(MINIMAL["modes"][0], hotkey=written)]}
+    assert AppConfig.model_validate(raw).modes[0].hotkey == on_windows
+
+
+def test_default_hotkeys_are_translated_too(monkeypatch):
+    monkeypatch.setattr("glance.config.IS_WINDOWS", True)
+    cfg = AppConfig.model_validate(MINIMAL)
+    assert cfg.pause_hotkey == "<ctrl>+<alt>+0"
+    assert cfg.hud.toggle_hotkey == "<ctrl>+<alt>+."
+
+
+def test_hotkeys_are_untouched_on_macos(monkeypatch):
+    monkeypatch.setattr("glance.config.IS_WINDOWS", False)
+    cfg = load_config("config.example.yaml")
+    assert cfg.modes[0].hotkey == "<cmd>+<shift>+1"
+    assert cfg.pause_hotkey == "<cmd>+<shift>+0"
+
+
+def test_example_config_has_no_shell_reserved_hotkeys_on_windows(monkeypatch):
+    monkeypatch.setattr("glance.config.IS_WINDOWS", True)
+    cfg = load_config("config.example.yaml")
+    keys = [m.hotkey for m in cfg.modes] + [cfg.pause_hotkey, cfg.hud.toggle_hotkey]
+    assert not [k for k in keys if "<cmd>" in k]
